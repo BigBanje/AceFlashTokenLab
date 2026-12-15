@@ -1,0 +1,349 @@
+"""End-to-end mock integration tests for flash_engine.py & shipped workflow JSONs.
+
+Verifies multi-stream cache alignment with unequal prefix lengths, front-loaded early stream
+release, exact prefix continuation, STOP handling, plan caption rewriting, and workflow schemas.
+"""
+
+from __future__ import annotations
+
+import json
+import sys
+import unittest
+from dataclasses import dataclass
+from pathlib import Path
+
+import torch
+import torch.nn as nn
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+
+from ACEFlashTokenLab.flash_engine import (
+    MUSIC_START,
+    STOPS,
+    VOCAB,
+    generate_guided_music_codes,
+    rewrite_plan_caption,
+)
+from ACEFlashTokenLab.sampler_core import (
+    GuidanceScheduleConfig,
+    MusicalSamplerConfig,
+)
+
+
+@dataclass
+class _MockLayerCache:
+    index: int = 0
+    seen_tokens: list = None
+
+    def __post_init__(self):
+        if self.seen_tokens is None:
+            self.seen_tokens = []
+
+
+class _MockState:
+    def __init__(self):
+        self.released = False
+
+    def release(self):
+        self.released = True
+
+
+class _MockKVCacheModel:
+    def __init__(self, caches):
+        self.caches = caches
+
+    def load(self, state, device):
+        return self
+
+
+class _MockPrefetch:
+    @staticmethod
+    def malloc_graph_enabled(device):
+        return False
+
+    @staticmethod
+    def cleanup_prefetch_queues():
+        pass
+
+
+class _MockMM:
+    @staticmethod
+    def throw_exception_if_processing_interrupted():
+        pass
+
+
+class _MockFlashLM(nn.Module):
+    """Lightweight deterministic FlashLM stub matching ComfyUI FlashLM's exact method signatures."""
+
+    def __init__(self, dim: int = 32):
+        super().__init__()
+        self.dim = dim
+        self.config = type("Cfg", (), {"hidden_size": dim})()
+        self.layers = nn.ModuleList([nn.Identity() for _ in range(24)])
+        self.initial_state = type("Init", (), {"num_embeddings": 24576})()
+
+        # Construct sparse deterministic embedding table so specific streams prefer distinct music tokens!
+        g = torch.Generator().manual_seed(777)
+        weight = torch.randn(VOCAB, dim, generator=g) * 0.05
+        # Make codes 100, 200, 300 align cleanly with basis vectors 0, 1, 2; STOP[0] aligns with basis 3.
+        weight[MUSIC_START + 100] = 0.0
+        weight[MUSIC_START + 100, 0] = 6.0
+        weight[MUSIC_START + 200] = 0.0
+        weight[MUSIC_START + 200, 1] = 6.0
+        weight[MUSIC_START + 300] = 0.0
+        weight[MUSIC_START + 300, 2] = 6.0
+        weight[STOPS[0]] = 0.0
+        weight[STOPS[0], 3] = 6.0
+        self.register_buffer("emb_weight", weight)
+        self.step_calls = 0
+
+    def embed_tokens(self, ids: torch.Tensor, out_dtype=None) -> torch.Tensor:
+        out = self.emb_weight[ids]
+        return out.to(out_dtype) if out_dtype is not None else out
+
+    def compute_freqs_cis(self, positions, device):
+        return positions
+
+    def init_decode_buffers(self, batch, device, dtype, visits=32):
+        hidden = torch.empty((batch, 1, self.dim), device=device, dtype=dtype)
+        return hidden, None, 1, torch.empty_like(hidden)
+
+    def step(self, tokens, layers, caches, rotary, buffers):
+        self.step_calls += 1
+        seq_len = tokens.shape[1]
+        for c in caches:
+            c.seen_tokens.extend(tokens[0].tolist())
+            c.index += seq_len
+        # Use the stream's first prefix token as a deterministic stream signature:
+        #   10 -> primary stream (prefers code 100 slightly over code 200)
+        #   20 -> score-base stream (prefers code 200)
+        #   30 -> negative-style stream (strongly prefers code 200, dislikes 100)
+        #   40 -> stop-trigger stream (emits STOP after 12 total tokens)
+        sig = caches[0].seen_tokens[0]
+        h = torch.zeros((1, 1, self.dim), device=tokens.device, dtype=buffers[0].dtype)
+        if sig == 10:
+            h[0, 0, 0] = 1.0  # code 100
+            h[0, 0, 1] = 0.95  # code 200 (close runner-up)
+        elif sig == 20:
+            h[0, 0, 1] = 1.5  # code 200
+            h[0, 0, 0] = 0.2
+        elif sig == 30:
+            h[0, 0, 1] = 1.6  # generic pop = code 200
+            h[0, 0, 0] = -1.0  # dislikes code 100
+        elif sig == 40:
+            if caches[0].index >= 12:
+                h[0, 0, 3] = 2.0  # trigger STOP!
+            else:
+                h[0, 0, 2] = 1.5  # code 300
+        return h
+
+
+def _mock_cache_factory(config, layers, capacity, device, dtype, kv_cache_mode):
+    return [_MockLayerCache() for _ in layers]
+
+
+class TestFlashEngineMock(unittest.TestCase):
+    def setUp(self):
+        self.lm = _MockFlashLM()
+
+    def _run(self, **kwargs):
+        return generate_guided_music_codes(
+            self.lm,
+            device=torch.device("cpu"),
+            dtype=torch.float32,
+            cache_factory=_mock_cache_factory,
+            state_cls=_MockState,
+            kv_model_cls=_MockKVCacheModel,
+            rope_fn=lambda x: x,
+            prefetch_mod=_MockPrefetch,
+            mm_mod=_MockMM,
+            pbar_cls=None,
+            **kwargs,
+        )
+
+    def test_dual_stream_unequal_prefixes_and_score_guidance_shift(self):
+        # Primary has 9 prefix tokens; score_base has 4 prefix tokens (unequal lengths!).
+        cfg_strict = MusicalSamplerConfig(
+            temperature=0.0,  # greedy for deterministic check
+            repetition_mode="none",
+            score_guidance_scale=1.5,
+        )
+        codes_strict, tel_strict = self._run(
+            primary_prefix_ids=[10, 1, 2, 3, 4, 5, 6, 7, 8],
+            score_base_prefix_ids=[20, 1, 2, 3],
+            limit=10,
+            seed=42,
+            sampler_cfg=cfg_strict,
+        )
+        self.assertEqual(codes_strict, [100] * 10)
+        self.assertEqual(len(tel_strict.score_pmi), 10)
+
+        # Now dial score_guidance_scale down to 0.0 -> follows score_base (code 200)!
+        cfg_free = MusicalSamplerConfig(
+            temperature=0.0,
+            repetition_mode="none",
+            score_guidance_scale=0.0,
+        )
+        codes_free, _ = self._run(
+            primary_prefix_ids=[10, 1, 2, 3, 4, 5, 6, 7, 8],
+            score_base_prefix_ids=[20, 1, 2, 3],
+            limit=10,
+            seed=42,
+            sampler_cfg=cfg_free,
+        )
+        self.assertEqual(codes_free, [200] * 10)
+
+    def test_front_loaded_style_schedule_releases_stream_early(self):
+        self.lm.step_calls = 0
+        # 50 steps = 2.0 seconds; front_loaded decays to 0.0 by 0.4s (step 10).
+        sched = GuidanceScheduleConfig(mode="front_loaded", onset_seconds=0.2, decay_end_seconds=0.4, floor_ratio=0.0)
+        cfg = MusicalSamplerConfig(
+            temperature=0.0,
+            repetition_mode="none",
+            style_guidance_scale=0.8,
+            style_schedule=sched,
+        )
+        codes, tel = self._run(
+            primary_prefix_ids=[10, 1, 2],
+            style_neg_prefix_ids=[30, 1, 2],
+            limit=50,
+            seed=7,
+            sampler_cfg=cfg,
+        )
+        self.assertEqual(len(codes), 50)
+        # Steps 0..9 ran 2 streams (20 calls), steps 10..49 ran 1 stream (40 calls) -> total 60 (NOT 100!).
+        self.assertEqual(self.lm.step_calls, 60)
+        self.assertEqual(len(tel.style_pmi), 10)
+
+    def test_prefix_continuation_preserves_exact_prefix_and_continues(self):
+        kept = [11, 22, 33, 44, 55]
+        cfg = MusicalSamplerConfig(temperature=0.0, repetition_mode="none")
+        codes, tel = self._run(
+            primary_prefix_ids=[10, 1, 2],
+            limit=12,
+            seed=99,
+            sampler_cfg=cfg,
+            prefix_codes=kept,
+        )
+        self.assertEqual(codes[:5], kept)
+        self.assertEqual(codes[5:], [100] * 7)
+        self.assertEqual(len(tel.raw_entropy), 7)
+
+    def test_stop_token_terminates_cleanly(self):
+        cfg = MusicalSamplerConfig(temperature=0.0, repetition_mode="none")
+        codes, _ = self._run(
+            primary_prefix_ids=[40, 1, 2, 3],  # index starts at 4, triggers STOP at index >= 12 -> 8 codes
+            limit=50,
+            seed=1,
+            sampler_cfg=cfg,
+        )
+        self.assertEqual(codes, [300] * 8)
+
+    def test_rewrite_plan_caption_preserves_all_other_fields(self):
+        plan = '<think>\nbpm: 92\ncaption: "Smoky jazz"\nduration: 30\nkeyscale: "D minor"\nlanguage: "en"\ntimesignature: 4\n</think>'
+        rewritten = rewrite_plan_caption(plan, "Generic pop")
+        self.assertIn('caption: "Generic pop"', rewritten)
+        self.assertIn("bpm: 92", rewritten)
+        self.assertIn('keyscale: "D minor"', rewritten)
+        self.assertNotIn("Smoky jazz", rewritten)
+
+    def test_shipped_workflows_are_valid_json_and_links_resolve(self):
+        wf_dir = Path(__file__).resolve().parents[1] / "workflows"
+        workflow_names = (
+            "ACE_Flash_Guided_Studio.json",
+            "ACE_Flash_ABC_Cover_Studio.json",
+            "ACE_Flash_Token_Replay_Studio.json",
+        )
+        for name in workflow_names:
+            data = json.loads((wf_dir / name).read_text(encoding="utf-8"))
+            node_ids = {n["id"] for n in data["nodes"]}
+            for link in data["links"]:
+                _, src_id, _, dst_id, _, _ = link
+                self.assertIn(src_id, node_ids, f"Broken src link in {name}")
+                self.assertIn(dst_id, node_ids, f"Broken dst link in {name}")
+
+    def test_comfyui_node_package_exports_and_widget_counts(self):
+        import ACEFlashTokenLab as pkg
+
+        expected = {
+            "ACEFlashGuidedGenerator",
+            "ACEFlashAdvancedOptions",
+            "ACEFlashCreativeABCArranger",
+            "ACEFlashSaveTokenBundle",
+            "ACEFlashLoadTokenBundle",
+            "ACEFlashReconditionTokens",
+            "ACEFlashGuidedTokenGenerator",
+        }
+        self.assertEqual(set(pkg.NODE_CLASS_MAPPINGS.keys()), expected)
+        self.assertEqual(set(pkg.NODE_DISPLAY_NAME_MAPPINGS.keys()), expected)
+        for cls in pkg.NODE_CLASS_MAPPINGS.values():
+            spec = cls.INPUT_TYPES()
+            self.assertIn("required", spec)
+            self.assertTrue(hasattr(cls, cls.FUNCTION))
+
+        def count_widgets(node_type: str) -> int:
+            spec = pkg.NODE_CLASS_MAPPINGS[node_type].INPUT_TYPES()
+            n = 0
+            for section in ("required", "optional"):
+                for name, cfg in spec.get(section, {}).items():
+                    if cfg[0] in ("CLIP", "ACE_TOKEN_BUNDLE", "ACE_ADVANCED_OPTIONS"):
+                        continue
+                    n += 1
+                    if len(cfg) > 1 and isinstance(cfg[1], dict) and cfg[1].get("control_after_generate"):
+                        n += 1
+            return n
+
+        wf_dir = Path(__file__).resolve().parents[1] / "workflows"
+        for wf_name in (
+            "ACE_Flash_Guided_Studio.json",
+            "ACE_Flash_ABC_Cover_Studio.json",
+            "ACE_Flash_Token_Replay_Studio.json",
+        ):
+            wf = json.loads((wf_dir / wf_name).read_text(encoding="utf-8"))
+            for node in wf["nodes"]:
+                ntype = node["type"]
+                if ntype in pkg.NODE_CLASS_MAPPINGS:
+                    self.assertEqual(
+                        len(node["widgets_values"]),
+                        count_widgets(ntype),
+                        f"Widget count mismatch for {ntype} in {wf_name}",
+                    )
+
+    def test_cuda_device_execution_if_available(self):
+        if not torch.cuda.is_available():
+            self.skipTest("CUDA not available in test environment")
+        device = torch.device("cuda")
+        lm_cuda = _MockFlashLM().to(device)
+        cfg = MusicalSamplerConfig(
+            temperature=0.9,
+            adaptive_temp=True,
+            min_p=0.05,
+            repetition_mode="additive_capped",
+            score_guidance_scale=0.6,
+            style_guidance_scale=0.5,
+        )
+        codes, tel = generate_guided_music_codes(
+            lm_cuda,
+            primary_prefix_ids=[10, 1, 2, 3, 4],
+            score_base_prefix_ids=[20, 1, 2],
+            style_neg_prefix_ids=[30, 1, 2, 3],
+            limit=20,
+            seed=1234,
+            device=device,
+            dtype=torch.bfloat16,
+            sampler_cfg=cfg,
+            cache_factory=_mock_cache_factory,
+            state_cls=_MockState,
+            kv_model_cls=_MockKVCacheModel,
+            rope_fn=lambda x: x,
+            prefetch_mod=_MockPrefetch,
+            mm_mod=_MockMM,
+            pbar_cls=None,
+        )
+        self.assertEqual(len(codes), 20)
+        self.assertEqual(len(tel.score_pmi), 20)
+        self.assertEqual(len(tel.style_pmi), 20)
+
+
+if __name__ == "__main__":
+    unittest.main()

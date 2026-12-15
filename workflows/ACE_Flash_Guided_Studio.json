@@ -1,0 +1,173 @@
+{
+  "last_node_id": 8,
+  "last_link_id": 10,
+  "nodes": [
+    {
+      "id": 1,
+      "type": "CheckpointLoaderSimple",
+      "pos": [40, 120],
+      "size": [340, 98],
+      "flags": {},
+      "order": 0,
+      "mode": 0,
+      "outputs": [
+        {"name": "MODEL", "type": "MODEL", "links": [1], "slot_index": 0},
+        {"name": "CLIP", "type": "CLIP", "links": [2], "slot_index": 1},
+        {"name": "VAE", "type": "VAE", "links": [3], "slot_index": 2}
+      ],
+      "properties": {"Node name for S&R": "CheckpointLoaderSimple"},
+      "widgets_values": ["ace_music_v1_flash_int8_convrot.safetensors"]
+    },
+    {
+      "id": 2,
+      "type": "ACEFlashGuidedGenerator",
+      "pos": [440, 60],
+      "size": [440, 660],
+      "flags": {},
+      "order": 1,
+      "mode": 0,
+      "inputs": [
+        {"name": "clip", "type": "CLIP", "link": 2}
+      ],
+      "outputs": [
+        {"name": "positive", "type": "CONDITIONING", "links": [4], "slot_index": 0},
+        {"name": "negative_aligned", "type": "CONDITIONING", "links": [5], "slot_index": 1},
+        {"name": "seconds", "type": "FLOAT", "links": [6], "slot_index": 2},
+        {"name": "token_bundle", "type": "ACE_TOKEN_BUNDLE", "links": [10], "slot_index": 3},
+        {"name": "diagnostics", "type": "STRING", "links": [], "slot_index": 4}
+      ],
+      "properties": {"Node name for S&R": "ACEFlashGuidedGenerator"},
+      "widgets_values": [
+        "Warm acoustic chamber jazz, intimate upright bass, brushed snare, vintage Rhodes electric piano, understated tenor saxophone, natural studio room acoustics.",
+        "",
+        "[Intro]\n\n[Verse 1 - hushed intimate vocal]\nRain on the iron rail tonight\nSlow neon bleeding through the glass\n\n[Chorus - warm expressive dynamics]\nHold the chord until the harbor fades\nLet the low brass carry what we left unsaid",
+        30.0,
+        42,
+        "fixed",
+        1.2,
+        1.0,
+        "Melody only (lock chords)",
+        "Clean & Expressive (Recommended)",
+        true,
+        "",
+        ""
+      ]
+    },
+    {
+      "id": 3,
+      "type": "EmptyAceMusicFlashLatentAudio",
+      "pos": [940, 260],
+      "size": [300, 82],
+      "flags": {},
+      "order": 2,
+      "mode": 0,
+      "inputs": [
+        {"name": "seconds", "type": "FLOAT", "link": 6, "widget": {"name": "seconds"}}
+      ],
+      "outputs": [
+        {"name": "LATENT", "type": "LATENT", "links": [7], "slot_index": 0}
+      ],
+      "properties": {"Node name for S&R": "EmptyAceMusicFlashLatentAudio"},
+      "widgets_values": [30.0, 1]
+    },
+    {
+      "id": 4,
+      "type": "KSampler",
+      "pos": [1290, 100],
+      "size": [315, 262],
+      "flags": {},
+      "order": 3,
+      "mode": 0,
+      "inputs": [
+        {"name": "model", "type": "MODEL", "link": 1},
+        {"name": "positive", "type": "CONDITIONING", "link": 4},
+        {"name": "negative", "type": "CONDITIONING", "link": 5},
+        {"name": "latent_image", "type": "LATENT", "link": 7}
+      ],
+      "outputs": [
+        {"name": "LATENT", "type": "LATENT", "links": [8], "slot_index": 0}
+      ],
+      "properties": {"Node name for S&R": "KSampler"},
+      "widgets_values": [42, "fixed", 15, 1.0, "ab3", "simple", 1.0]
+    },
+    {
+      "id": 5,
+      "type": "VAEDecodeAudio",
+      "pos": [1650, 100],
+      "size": [210, 46],
+      "flags": {},
+      "order": 4,
+      "mode": 0,
+      "inputs": [
+        {"name": "samples", "type": "LATENT", "link": 8},
+        {"name": "vae", "type": "VAE", "link": 3}
+      ],
+      "outputs": [
+        {"name": "AUDIO", "type": "AUDIO", "links": [9], "slot_index": 0}
+      ],
+      "properties": {"Node name for S&R": "VAEDecodeAudio"}
+    },
+    {
+      "id": 6,
+      "type": "SaveAudio",
+      "pos": [1910, 100],
+      "size": [315, 112],
+      "flags": {},
+      "order": 5,
+      "mode": 0,
+      "inputs": [
+        {"name": "audio", "type": "AUDIO", "link": 9}
+      ],
+      "properties": {"Node name for S&R": "SaveAudio"},
+      "widgets_values": ["audio/ace_guided_studio"]
+    },
+    {
+      "id": 7,
+      "type": "ACEFlashSaveTokenBundle",
+      "pos": [940, 410],
+      "size": [320, 106],
+      "flags": {},
+      "order": 6,
+      "mode": 0,
+      "inputs": [
+        {"name": "token_bundle", "type": "ACE_TOKEN_BUNDLE", "link": 10}
+      ],
+      "outputs": [
+        {"name": "saved_path", "type": "STRING", "links": [], "slot_index": 0}
+      ],
+      "properties": {"Node name for S&R": "ACEFlashSaveTokenBundle"},
+      "widgets_values": ["ace_tokens/take", true]
+    },
+    {
+      "id": 8,
+      "type": "Note",
+      "pos": [40, 270],
+      "size": [340, 270],
+      "flags": {},
+      "order": 7,
+      "mode": 0,
+      "properties": {"text": ""},
+      "widgets_values": [
+        "ACE Flash · Guided Studio Quick Guide\n\n• style_strength (1.0 – 1.6): Steers vocals, instruments, and production more strongly toward your caption (and away from negative_caption if filled in). Leave negative_caption blank for pure caption boost, or list traits you want to avoid. Set 0.0 to turn off.\n\n• score_adherence (only matters if you paste an ABC score): 1.0 = normal, 0.4–0.7 = loose inspiration, 1.2–1.5 = tighter lock.\n\n• sampler_preset: 'Clean & Expressive' reduces quiet-passage static and keeps vocals and instruments clearer.\n\n• Need expert controls (schedules, timeline crossfade, prefix continuation, KV precision)? Add 'ACE Flash · Advanced Options' and connect it to advanced_options."
+      ],
+      "color": "#232",
+      "bgcolor": "#353"
+    }
+  ],
+  "links": [
+    [1, 1, 0, 4, 0, "MODEL"],
+    [2, 1, 1, 2, 0, "CLIP"],
+    [3, 1, 2, 5, 1, "VAE"],
+    [4, 2, 0, 4, 1, "CONDITIONING"],
+    [5, 2, 1, 4, 2, "CONDITIONING"],
+    [6, 2, 2, 3, 0, "FLOAT"],
+    [7, 3, 0, 4, 3, "LATENT"],
+    [8, 4, 0, 5, 0, "LATENT"],
+    [9, 5, 0, 6, 0, "AUDIO"],
+    [10, 2, 3, 7, 0, "ACE_TOKEN_BUNDLE"]
+  ],
+  "groups": [],
+  "config": {},
+  "extra": {},
+  "version": 0.4
+}
