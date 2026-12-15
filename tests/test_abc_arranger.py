@@ -13,6 +13,7 @@ from ACEFlashTokenLab.abc_arranger import (
     INS_ARRANGEMENT_MODES,
     MELODY_SKELETON_MODES,
     arrange_abc,
+    extract_abc_metadata,
     parse_score,
     render_score,
     strip_melody_keep_chords,
@@ -150,6 +151,24 @@ class TestABCArranger(unittest.TestCase):
         bad = SAMPLE_SHEETSAGE_ABC.replace('"Gbmaj7"z32|', '"Gbmaj7"z30|', 1)
         with self.assertRaises(ValueError):
             arrange_abc(bad, harmony_mode="jazz_extensions")
+
+    def test_extract_abc_metadata_bpm_key_meter_and_duration(self):
+        # SAMPLE_ACE_NATIVE_ABC: 8 bars of 3/4 at 80 BPM -> 24 quarter notes -> 18.0 seconds!
+        m = extract_abc_metadata(SAMPLE_ACE_NATIVE_ABC)
+        self.assertEqual(m["bpm"], 80)
+        self.assertEqual(m["keyscale"], "D minor")
+        self.assertEqual(m["meter"], "3/4")
+        self.assertEqual(m["timesignature"], 3)
+        self.assertEqual(m["bars"], 8)
+        self.assertAlmostEqual(m["duration_seconds"], 18.0, places=2)
+
+        # SAMPLE_SHEETSAGE_ABC: 12 bars of 4/4 at 118 BPM -> 48 quarter notes -> 24.41 seconds!
+        m2 = extract_abc_metadata(SAMPLE_SHEETSAGE_ABC)
+        self.assertEqual(m2["bpm"], 118)
+        self.assertEqual(m2["keyscale"], "Bb minor")
+        self.assertEqual(m2["timesignature"], 4)
+        self.assertEqual(m2["bars"], 12)
+        self.assertAlmostEqual(m2["duration_seconds"], 48.0 * 60.0 / 118.0, places=2)
 
 
 if __name__ == "__main__":

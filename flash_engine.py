@@ -24,7 +24,7 @@ import torch
 import torch.nn.functional as F
 import yaml
 
-from .abc_arranger import strip_melody_keep_chords
+from .abc_arranger import extract_abc_metadata, strip_melody_keep_chords
 from .sampler_core import (
     FRAMES_PER_SECOND,
     NUM_STOPS,
@@ -90,6 +90,74 @@ def build_music_prefix_text(
     return prefix + "\n\n"
 
 
+def apply_abc_metadata_to_plan(plan_block: str, meta: dict[str, Any], abc: str) -> tuple[str, dict[str, Any]]:
+    """Sync BPM (Q:), keyscale (K:), and timesignature (M:) from an uploaded ABC score into plan & meta."""
+    abc_meta = extract_abc_metadata(abc)
+    if not abc_meta:
+        return plan_block, meta
+
+    body = plan_block.removeprefix("<think>").removesuffix("</think>").strip()
+    updated_meta = dict(meta)
+
+    def upsert(field: str, yaml_val: str) -> None:
+        nonlocal body
+        if re.search(rf"(?m)^{field}:.*$", body):
+            body = re.sub(rf"(?m)^{field}:.*$", lambda _: f"{field}: {yaml_val}", body, count=1)
+        else:
+            body = f"{body}\n{field}: {yaml_val}"
+
+    if "bpm" in abc_meta:
+        upsert("bpm", str(int(abc_meta["bpm"])))
+        updated_meta["bpm"] = int(abc_meta["bpm"])
+    if "keyscale" in abc_meta:
+        ks = str(abc_meta["keyscale"])
+        upsert("keyscale", json.dumps(ks, ensure_ascii=False))
+        updated_meta["keyscale"] = ks
+    if "timesignature" in abc_meta:
+        ts = int(abc_meta["timesignature"])
+        upsert("timesignature", str(ts))
+        updated_meta["timesignature"] = ts
+
+    return f"<think>\n{body}\n</think>", updated_meta
+
+
+def build_direct_plan_from_abc(
+    *,
+    caption: str,
+    lyrics: str,
+    duration: float,
+    abc_meta: dict[str, Any],
+) -> tuple[str, dict[str, Any]]:
+    """Build a valid YAML plan directly from caption/lyrics + ABC header metadata without running planner LLM."""
+    words = re.sub(r"\[[^\]]*\]", " ", lyrics).strip()
+    language = "en" if words else "zxx"
+
+    def quote(s: str) -> str:
+        return json.dumps(s, ensure_ascii=False).replace("<", "\\u003c").replace(">", "\\u003e")
+
+    bpm = int(abc_meta["bpm"])
+    keyscale = str(abc_meta["keyscale"])
+    timesig = int(abc_meta["timesignature"])
+    lines = [
+        f"bpm: {bpm}",
+        f"caption: {quote(caption.strip())}",
+        f"duration: {float(duration):.15g}",
+        f"keyscale: {quote(keyscale)}",
+        f"language: {quote(language)}",
+        f"timesignature: {timesig}",
+    ]
+    plan_block = "<think>\n" + "\n".join(lines) + "\n</think>"
+    meta = {
+        "bpm": bpm,
+        "caption": caption.strip(),
+        "duration": float(duration),
+        "keyscale": keyscale,
+        "language": language,
+        "timesignature": timesig,
+    }
+    return plan_block, meta
+
+
 def resolve_plan_and_score(
     clip: Any,
     *,
@@ -101,13 +169,35 @@ def resolve_plan_and_score(
     use_abc: bool,
     abc: str,
     loop_depth: int,
-) -> tuple[str, dict[str, Any], str, bool]:
-    """Use native `AceMusicFlashTextEncoder._plan` and `_abc` when plan or ABC needs generation."""
+) -> tuple[str, dict[str, Any], str, bool, float]:
+    """Resolve plan, ABC score, and effective duration (auto-syncing Q:/K:/M: and optional duration from ABC)."""
     te = clip.cond_stage_model
+    supplied_abc = bool(abc and abc.strip())
+    abc_meta = extract_abc_metadata(abc) if supplied_abc else {}
+
+    # Duration == 0 means auto-detect from supplied ABC (with 2s tail pad for natural ending), else fallback 30s.
+    eff_duration = float(duration)
+    if eff_duration <= 0.0:
+        if "duration_seconds" in abc_meta:
+            eff_duration = max(1.0, min(600.0, round(float(abc_meta["duration_seconds"]) + 2.0, 2)))
+        else:
+            eff_duration = 30.0
+
+    # If user supplied an ABC with complete Q:/K:/M: headers and no manual plan, construct the plan directly
+    # (faster and guaranteed to match the uploaded score's exact BPM, key, and meter!).
+    if supplied_abc and not plan.strip() and all(k in abc_meta for k in ("bpm", "keyscale", "timesignature")):
+        plan_block, meta = build_direct_plan_from_abc(
+            caption=caption,
+            lyrics=lyrics,
+            duration=eff_duration,
+            abc_meta=abc_meta,
+        )
+        return plan_block, meta, abc, True, eff_duration
+
     tokens = clip.tokenize(
         caption,
         lyrics=lyrics,
-        duration=duration,
+        duration=eff_duration,
         seed=seed,
         plan=plan,
         use_abc=use_abc,
@@ -115,13 +205,18 @@ def resolve_plan_and_score(
         loop_depth=loop_depth,
     )
     plan_block, meta = te._plan(tokens)
+
+    # If an ABC was supplied with partial headers and no manual plan, sync whichever headers are present.
+    if supplied_abc and not plan.strip() and abc_meta:
+        plan_block, meta = apply_abc_metadata_to_plan(plan_block, meta, abc)
+
     score = abc
-    effective_use_abc = bool(use_abc or abc.strip())
+    effective_use_abc = bool(use_abc or supplied_abc)
     if effective_use_abc and not score.strip():
         score = te._abc(tokens, plan_block, 8192)
         if not score.strip():
             effective_use_abc = False
-    return plan_block, meta, score, effective_use_abc
+    return plan_block, meta, score, effective_use_abc, eff_duration
 
 
 def _init_layer_caches(config: Any, layers: list[Any], capacity: int, device: torch.device, dtype: torch.dtype, kv_cache_mode: str):
@@ -578,7 +673,7 @@ def run_guided_generation_pipeline(
     tic = time.perf_counter()
 
     with mm.cuda_device_context(device), torch.inference_mode():
-        plan_block, meta, score, effective_use_abc = resolve_plan_and_score(
+        plan_block, meta, score, effective_use_abc, eff_duration = resolve_plan_and_score(
             clip,
             caption=caption,
             lyrics=lyrics,
@@ -675,7 +770,7 @@ def run_guided_generation_pipeline(
             )
             timeline_b_ids = tok.lm.encode(b_text, add_special_tokens=False).ids
 
-        limit = max(1, math.floor(float(duration) * FRAMES_PER_SECOND))
+        limit = max(1, math.floor(float(eff_duration) * FRAMES_PER_SECOND))
         codes, telemetry = generate_guided_music_codes(
             te.lm,
             primary_prefix_ids=primary_ids,
@@ -706,7 +801,7 @@ def run_guided_generation_pipeline(
         dit_caption=eff_dit_caption,
         lyrics=lyrics,
         meta=meta,
-        duration=duration,
+        duration=eff_duration,
     )
     neg_dit_cap = negative_dit_caption.strip() or negative_caption.strip()
     neg_cond = encode_dit_conditioning(
@@ -715,7 +810,7 @@ def run_guided_generation_pipeline(
         dit_caption=neg_dit_cap,
         lyrics=lyrics,
         meta=meta,
-        duration=duration,
+        duration=eff_duration,
     )
 
     cfg_dict = asdict(sampler_cfg)
@@ -733,7 +828,7 @@ def run_guided_generation_pipeline(
         meta=meta,
         abc=score,
         use_abc=effective_use_abc,
-        requested_duration=duration,
+        requested_duration=eff_duration,
         seed=seed,
         loop_depth=loop_depth,
         kv_cache_mode=kv_cache_mode,

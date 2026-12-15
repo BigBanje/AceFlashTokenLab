@@ -15,6 +15,7 @@ from .abc_arranger import (
     INS_ARRANGEMENT_MODES,
     MELODY_SKELETON_MODES,
     arrange_abc,
+    extract_abc_metadata,
 )
 from .flash_engine import encode_dit_conditioning, run_guided_generation_pipeline
 from .sampler_core import (
@@ -141,10 +142,10 @@ class ACEFlashGuidedGenerator:
                     "FLOAT",
                     {
                         "default": 30.0,
-                        "min": 1.0,
+                        "min": 0.0,
                         "max": 600.0,
                         "step": 0.04,
-                        "tooltip": "Maximum song length in seconds (the song may finish earlier naturally).",
+                        "tooltip": "Maximum song length in seconds. Set to 0 when using an ABC score to auto-match the full score's length.",
                     },
                 ),
                 "seed": (
@@ -849,8 +850,8 @@ class ACEFlashLoadABCFile:
             },
         }
 
-    RETURN_TYPES = ("STRING", "STRING")
-    RETURN_NAMES = ("abc", "source_info")
+    RETURN_TYPES = ("STRING", "FLOAT", "STRING")
+    RETURN_NAMES = ("abc", "score_seconds", "source_info")
     FUNCTION = "load_abc"
     CATEGORY = CATEGORY
 
@@ -879,8 +880,30 @@ class ACEFlashLoadABCFile:
             if not path.is_relative_to(root) or not path.is_file():
                 raise ValueError(f"ABC file not found in ComfyUI/input: {abc_file}")
             text = path.read_text(encoding="utf-8", errors="replace").lstrip("\ufeff")
-            return text, f"Loaded {abc_file} ({len(text.splitlines())} lines)"
-        return paste_abc or "", "Using pasted ABC" if (paste_abc or "").strip() else "No ABC supplied"
+            label = abc_file
+        else:
+            text = paste_abc or ""
+            label = "pasted ABC" if text.strip() else ""
+
+        if not text.strip():
+            return "", 0.0, "No ABC supplied"
+
+        meta = extract_abc_metadata(text)
+        secs = float(meta.get("duration_seconds", 0.0))
+        parts = [f"Loaded {label}"]
+        if "bpm" in meta:
+            parts.append(f"{meta['bpm']} BPM")
+        if "keyscale" in meta:
+            parts.append(str(meta["keyscale"]))
+        if "meter" in meta:
+            parts.append(str(meta["meter"]))
+        if "bars" in meta:
+            parts.append(f"{meta['bars']} bars")
+        if secs > 0:
+            parts.append(f"~{secs:.1f} s")
+        info = " | ".join(parts)
+        print("[ACE Token Lab]", info)
+        return text, secs, info
 
 
 NODE_CLASS_MAPPINGS = {

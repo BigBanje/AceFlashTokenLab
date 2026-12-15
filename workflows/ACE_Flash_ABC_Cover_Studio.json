@@ -28,7 +28,8 @@
       "mode": 0,
       "outputs": [
         {"name": "abc", "type": "STRING", "links": [11], "slot_index": 0},
-        {"name": "source_info", "type": "STRING", "links": [], "slot_index": 1}
+        {"name": "score_seconds", "type": "FLOAT", "links": [], "slot_index": 1},
+        {"name": "source_info", "type": "STRING", "links": [], "slot_index": 2}
       ],
       "properties": {"Node name for S&R": "ACEFlashLoadABCFile"},
       "widgets_values": ["(none)", ""]

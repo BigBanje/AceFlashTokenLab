@@ -1003,6 +1003,62 @@ def strip_melody_keep_chords(abc: str, clear_ins: bool = True) -> str:
     return render_score(score, verify=True)
 
 
+def extract_abc_metadata(abc: str) -> dict[str, object]:
+    """Extract BPM, keyscale, time signature, bar count, and estimated duration from an ACE ABC score.
+
+    Works on both full two-voice ACE/SheetSage2 scores (computing exact bar duration) and
+    partial/single-voice ABC headers (extracting Q:, K:, M: safely without failing).
+    """
+    if not isinstance(abc, str) or not abc.strip():
+        return {}
+    text = abc.lstrip("\ufeff")
+    key_line = re.search(r"^K\s*:[^\r\n]*", text, flags=re.M)
+    header = text[: key_line.end()] if key_line else text
+
+    def field(name: str) -> str:
+        m = re.search(rf"^{name}:\s*([^\r\n]+)", header, flags=re.M)
+        return m.group(1).strip() if m else ""
+
+    meta: dict[str, object] = {}
+
+    q = re.fullmatch(r"(\d+)\s*/\s*(\d+)\s*=\s*(\d+(?:\.\d+)?)", field("Q"))
+    if q and int(q.group(2)) > 0:
+        bpm = round(float(q.group(3)) * 4.0 * int(q.group(1)) / int(q.group(2)))
+        if 10 <= bpm <= 300:
+            meta["bpm"] = int(bpm)
+
+    m_str = field("M").replace(" ", "")
+    if m_str in ("4/4", "3/4", "6/8", "2/4", "5/4", "7/8", "12/8"):
+        meta["meter"] = m_str
+        meta["timesignature"] = int(m_str.split("/")[0])
+
+    k_raw = field("K")
+    km = re.fullmatch(r"([A-G](?:#|b|♯|♭)?)(?:\s*(m|min|minor|maj|major))?", k_raw, re.I)
+    if km:
+        note = km.group(1)[0].upper() + km.group(1)[1:].replace("♯", "#").replace("♭", "b")
+        is_min = (km.group(2) or "").lower() in ("m", "min", "minor")
+        meta["keyscale"] = f"{note} {'minor' if is_min else 'major'}"
+
+    # Compute exact musical duration when the score parses cleanly and has a BPM.
+    try:
+        parsed = parse_score(text)
+        total_bars = sum(len(blk.vocal_bars) for blk in parsed.blocks)
+        meta["bars"] = total_bars
+        bpm_val = meta.get("bpm") or parsed.bpm
+        if bpm_val and float(bpm_val) > 0:
+            quarter_notes = sum(
+                float(Fraction(bar.length) * parsed.unit * 4)
+                for blk in parsed.blocks
+                for bar in blk.vocal_bars
+            )
+            exact_seconds = quarter_notes * 60.0 / float(bpm_val)
+            meta["duration_seconds"] = round(exact_seconds, 2)
+    except ValueError:
+        pass
+
+    return meta
+
+
 def arrange_abc(
     abc: str,
     *,
