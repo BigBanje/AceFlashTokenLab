@@ -1,12 +1,12 @@
 {
-  "last_node_id": 8,
-  "last_link_id": 10,
+  "last_node_id": 9,
+  "last_link_id": 11,
   "nodes": [
     {
       "id": 1,
       "type": "CheckpointLoaderSimple",
-      "pos": [40, 120],
-      "size": [340, 98],
+      "pos": [40, 60],
+      "size": [360, 98],
       "flags": {},
       "order": 0,
       "mode": 0,
@@ -19,15 +19,33 @@
       "widgets_values": ["ace_music_v1_flash_int8_convrot.safetensors"]
     },
     {
-      "id": 2,
-      "type": "ACEFlashGuidedGenerator",
-      "pos": [440, 60],
-      "size": [440, 660],
+      "id": 9,
+      "type": "ACEFlashLoadABCFile",
+      "pos": [40, 195],
+      "size": [360, 185],
       "flags": {},
       "order": 1,
       "mode": 0,
+      "title": "Load ABC File (optional)",
+      "outputs": [
+        {"name": "abc", "type": "STRING", "links": [11], "slot_index": 0},
+        {"name": "score_seconds", "type": "FLOAT", "links": [], "slot_index": 1},
+        {"name": "source_info", "type": "STRING", "links": [], "slot_index": 2}
+      ],
+      "properties": {"Node name for S&R": "ACEFlashLoadABCFile"},
+      "widgets_values": ["(none)", ""]
+    },
+    {
+      "id": 2,
+      "type": "ACEFlashGuidedGenerator",
+      "pos": [455, 60],
+      "size": [440, 760],
+      "flags": {},
+      "order": 2,
+      "mode": 0,
       "inputs": [
-        {"name": "clip", "type": "CLIP", "link": 2}
+        {"name": "clip", "type": "CLIP", "link": 2},
+        {"name": "abc", "type": "STRING", "link": 11, "widget": {"name": "abc"}}
       ],
       "outputs": [
         {"name": "positive", "type": "CONDITIONING", "links": [4], "slot_index": 0},
@@ -41,7 +59,11 @@
         "Warm acoustic chamber jazz, intimate upright bass, brushed snare, vintage Rhodes electric piano, understated tenor saxophone, natural studio room acoustics.",
         "",
         "[Intro]\n\n[Verse 1 - hushed intimate vocal]\nRain on the iron rail tonight\nSlow neon bleeding through the glass\n\n[Chorus - warm expressive dynamics]\nHold the chord until the harbor fades\nLet the low brass carry what we left unsaid",
-        30.0,
+        0.0,
+        0,
+        "Auto",
+        "Auto",
+        "Auto",
         42,
         "fixed",
         1.2,
@@ -56,10 +78,10 @@
     {
       "id": 3,
       "type": "EmptyAceMusicFlashLatentAudio",
-      "pos": [940, 260],
+      "pos": [955, 260],
       "size": [300, 82],
       "flags": {},
-      "order": 2,
+      "order": 3,
       "mode": 0,
       "inputs": [
         {"name": "seconds", "type": "FLOAT", "link": 6, "widget": {"name": "seconds"}}
@@ -73,10 +95,10 @@
     {
       "id": 4,
       "type": "KSampler",
-      "pos": [1290, 100],
+      "pos": [1305, 100],
       "size": [315, 262],
       "flags": {},
-      "order": 3,
+      "order": 4,
       "mode": 0,
       "inputs": [
         {"name": "model", "type": "MODEL", "link": 1},
@@ -93,10 +115,10 @@
     {
       "id": 5,
       "type": "VAEDecodeAudio",
-      "pos": [1650, 100],
+      "pos": [1665, 100],
       "size": [210, 46],
       "flags": {},
-      "order": 4,
+      "order": 5,
       "mode": 0,
       "inputs": [
         {"name": "samples", "type": "LATENT", "link": 8},
@@ -110,10 +132,10 @@
     {
       "id": 6,
       "type": "SaveAudio",
-      "pos": [1910, 100],
+      "pos": [1925, 100],
       "size": [315, 112],
       "flags": {},
-      "order": 5,
+      "order": 6,
       "mode": 0,
       "inputs": [
         {"name": "audio", "type": "AUDIO", "link": 9}
@@ -124,10 +146,10 @@
     {
       "id": 7,
       "type": "ACEFlashSaveTokenBundle",
-      "pos": [940, 410],
+      "pos": [955, 410],
       "size": [320, 106],
       "flags": {},
-      "order": 6,
+      "order": 7,
       "mode": 0,
       "inputs": [
         {"name": "token_bundle", "type": "ACE_TOKEN_BUNDLE", "link": 10}
@@ -141,14 +163,14 @@
     {
       "id": 8,
       "type": "Note",
-      "pos": [40, 270],
-      "size": [340, 270],
+      "pos": [40, 420],
+      "size": [360, 320],
       "flags": {},
-      "order": 7,
+      "order": 8,
       "mode": 0,
       "properties": {"text": ""},
       "widgets_values": [
-        "ACE Flash · Guided Studio Quick Guide\n\n• style_strength (1.0 – 1.6): Steers vocals, instruments, and production more strongly toward your caption (and away from negative_caption if filled in). Leave negative_caption blank for pure caption boost, or list traits you want to avoid. Set 0.0 to turn off.\n\n• score_adherence (only matters if you paste an ABC score): 1.0 = normal, 0.4–0.7 = loose inspiration, 1.2–1.5 = tighter lock.\n\n• sampler_preset: 'Clean & Expressive' reduces quiet-passage static and keeps vocals and instruments clearer.\n\n• Need expert controls (schedules, timeline crossfade, prefix continuation, KV precision)? Add 'ACE Flash · Advanced Options' and connect it to advanced_options."
+        "ACE Flash · Guided Studio Quick Guide\n\n• Optional .abc upload: Click 'Upload .abc file' on 'Load ABC File' — BPM, key, time signature, and song duration import automatically when left at 0 / Auto.\n\n• duration = 0 (Auto): Matches your uploaded .abc length automatically, or defaults to 30 s with no .abc. Set any number (e.g. 60, 120) to override.\n\n• bpm / key / time_signature / language: Leave at 0 / Auto to follow your .abc (or let ACE decide), or set them directly.\n\n• style_strength (1.0 – 1.6): Steers more strongly toward your caption (and away from negative_caption if filled in).\n\n• sampler_preset: 'Clean & Expressive' keeps vocals and quiet sections cleaner."
       ],
       "color": "#232",
       "bgcolor": "#353"
@@ -164,7 +186,8 @@
     [7, 3, 0, 4, 3, "LATENT"],
     [8, 4, 0, 5, 0, "LATENT"],
     [9, 5, 0, 6, 0, "AUDIO"],
-    [10, 2, 3, 7, 0, "ACE_TOKEN_BUNDLE"]
+    [10, 2, 3, 7, 0, "ACE_TOKEN_BUNDLE"],
+    [11, 9, 0, 2, 1, "STRING"]
   ],
   "groups": [],
   "config": {},

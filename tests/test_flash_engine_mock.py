@@ -22,6 +22,7 @@ from ACEFlashTokenLab.flash_engine import (
     STOPS,
     VOCAB,
     generate_guided_music_codes,
+    resolve_plan_and_score,
     rewrite_plan_caption,
 )
 from ACEFlashTokenLab.sampler_core import (
@@ -300,6 +301,30 @@ class TestFlashEngineMock(unittest.TestCase):
             return n
 
         wf_dir = Path(__file__).resolve().parents[1] / "workflows"
+        def validate_node_widgets(node: dict, wf_name: str) -> None:
+            ntype = node["type"]
+            if ntype not in pkg.NODE_CLASS_MAPPINGS:
+                return
+            spec = pkg.NODE_CLASS_MAPPINGS[ntype].INPUT_TYPES()
+            vals = node["widgets_values"]
+            self.assertEqual(len(vals), count_widgets(ntype), f"Widget count mismatch for {ntype} in {wf_name}")
+            idx = 0
+            for section in ("required", "optional"):
+                for name, cfg in spec.get(section, {}).items():
+                    if cfg[0] in ("CLIP", "AUDIO", "ACE_TOKEN_BUNDLE", "ACE_ADVANCED_OPTIONS"):
+                        continue
+                    if len(cfg) > 1 and isinstance(cfg[1], dict) and cfg[1].get("forceInput"):
+                        continue
+                    if isinstance(cfg[0], list):
+                        self.assertIn(
+                            vals[idx],
+                            cfg[0],
+                            f"Invalid combo value {vals[idx]!r} for {ntype}.{name} in {wf_name}",
+                        )
+                    idx += 1
+                    if len(cfg) > 1 and isinstance(cfg[1], dict) and cfg[1].get("control_after_generate"):
+                        idx += 1
+
         for wf_name in (
             "ACE_Flash_Guided_Studio.json",
             "ACE_Flash_ABC_Cover_Studio.json",
@@ -308,13 +333,126 @@ class TestFlashEngineMock(unittest.TestCase):
         ):
             wf = json.loads((wf_dir / wf_name).read_text(encoding="utf-8"))
             for node in wf["nodes"]:
-                ntype = node["type"]
-                if ntype in pkg.NODE_CLASS_MAPPINGS:
-                    self.assertEqual(
-                        len(node["widgets_values"]),
-                        count_widgets(ntype),
-                        f"Widget count mismatch for {ntype} in {wf_name}",
-                    )
+                validate_node_widgets(node, wf_name)
+
+        # Also validate standalone comparison workflows in parent Development dir if present.
+        dev_dir = wf_dir.parents[1]
+        for extra_wf in ("ACE_Flash_AB_Compare.json", "Sampler_Test_A_Native.json", "Sampler_Test_B_CleanExpressive.json"):
+            p = dev_dir / extra_wf
+            if p.is_file():
+                wf = json.loads(p.read_text(encoding="utf-8"))
+                node_ids = {n["id"] for n in wf["nodes"]}
+                for link in wf["links"]:
+                    self.assertIn(link[1], node_ids, f"Broken src link in {extra_wf}")
+                    self.assertIn(link[3], node_ids, f"Broken dst link in {extra_wf}")
+                for node in wf["nodes"]:
+                    validate_node_widgets(node, extra_wf)
+
+    def test_resolve_plan_and_score_auto_duration_and_metadata_overrides(self):
+        class _FakeTE:
+            def __init__(self):
+                self.abc_called_with_plan = None
+
+            def _plan(self, tokens):
+                plan = (
+                    '<think>\nbpm: 100\ncaption: "Test"\nduration: 30\n'
+                    'keyscale: "C major"\nlanguage: "en"\ntimesignature: 4\n</think>'
+                )
+                return plan, {
+                    "bpm": 100,
+                    "caption": "Test",
+                    "duration": 30.0,
+                    "keyscale": "C major",
+                    "language": "en",
+                    "timesignature": 4,
+                }
+
+            def _abc(self, tokens, plan_block, limit):
+                self.abc_called_with_plan = plan_block
+                return "X:1\nM:3/4\nL:1/16\nQ:1/4=96\nK:Dm\nV: Vocal\nZ|\nV: Ins\nZ|\n"
+
+        class _FakeClip:
+            def __init__(self):
+                self.cond_stage_model = _FakeTE()
+
+            def tokenize(self, caption, **kwargs):
+                return {"caption": caption, **kwargs}
+
+        # 8 bars of 3/4 at 80 BPM = 18.0 s -> auto duration = 18.0 + 2.0 = 20.0 s!
+        abc_18s = (
+            "X:1\nT:\nM:3/4\nL:1/16\nQ:1/4=80\n"
+            'V: Vocal clef=treble name="Vocal Melody" snm="Vocal"\n'
+            'V: Ins clef=treble name="Ins Melody" snm="Inst."\n'
+            "K:Dm\n"
+            'V: Vocal\n"Dm"z12|"Am"z12|"Bb"z12|"A7"z12|"Dm"z12|"Am"z12|"Bb"z12|"A7"z12|\n'
+            "V: Ins\nZ8|\n"
+        )
+        clip = _FakeClip()
+
+        # 1. Uploaded ABC + duration=0 -> transfers full duration (20.0s), 80 BPM, D minor, 3/4!
+        plan_b, meta, score, use_abc, eff_dur = resolve_plan_and_score(
+            clip,
+            caption="Acoustic test",
+            lyrics="[Instrumental]",
+            duration=0.0,
+            seed=1,
+            plan="",
+            use_abc=True,
+            abc=abc_18s,
+            loop_depth=2,
+        )
+        self.assertTrue(use_abc)
+        self.assertAlmostEqual(eff_dur, 20.0, places=2)
+        self.assertEqual(meta["bpm"], 80)
+        self.assertEqual(meta["keyscale"], "D minor")
+        self.assertEqual(meta["timesignature"], 3)
+        self.assertEqual(meta["language"], "zxx")
+        self.assertIn("duration: 20", plan_b)
+
+        # 2. Uploaded ABC + duration=0 + manual BPM override (160 BPM = 2x faster -> 9.0s + 2.0s = 11.0s)!
+        plan_fast, meta_fast, _, _, eff_dur_fast = resolve_plan_and_score(
+            clip,
+            caption="Fast cover",
+            lyrics="Hello world",
+            duration=0.0,
+            seed=1,
+            plan="",
+            use_abc=True,
+            abc=abc_18s,
+            loop_depth=2,
+            bpm_override=160,
+            key_override="E minor",
+            language_override="es",
+        )
+        self.assertAlmostEqual(eff_dur_fast, 11.0, places=2)
+        self.assertEqual(meta_fast["bpm"], 160)
+        self.assertEqual(meta_fast["keyscale"], "E minor")
+        self.assertEqual(meta_fast["language"], "es")
+        self.assertIn("bpm: 160", plan_fast)
+
+        # 3. No ABC + duration=0 + explicit BPM/key/meter/language -> falls back to 30s and patches plan BEFORE te._abc!
+        plan_no_abc, meta_no_abc, _, _, eff_dur_no_abc = resolve_plan_and_score(
+            clip,
+            caption="Waltz",
+            lyrics="Hola",
+            duration=0.0,
+            seed=1,
+            plan="",
+            use_abc=True,
+            abc="",
+            loop_depth=2,
+            bpm_override=96,
+            key_override="D minor",
+            time_signature_override="3/4",
+            language_override="es",
+        )
+        self.assertAlmostEqual(eff_dur_no_abc, 30.0, places=2)
+        self.assertEqual(meta_no_abc["bpm"], 96)
+        self.assertEqual(meta_no_abc["keyscale"], "D minor")
+        self.assertEqual(meta_no_abc["timesignature"], 3)
+        self.assertEqual(meta_no_abc["language"], "es")
+        self.assertIn("bpm: 96", clip.cond_stage_model.abc_called_with_plan)
+        self.assertIn('keyscale: "D minor"', clip.cond_stage_model.abc_called_with_plan)
 
     def test_score_treatment_and_save_abc_nodes(self):
         import tempfile

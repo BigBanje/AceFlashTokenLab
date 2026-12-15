@@ -90,10 +90,22 @@ def build_music_prefix_text(
     return prefix + "\n\n"
 
 
-def apply_abc_metadata_to_plan(plan_block: str, meta: dict[str, Any], abc: str) -> tuple[str, dict[str, Any]]:
-    """Sync BPM (Q:), keyscale (K:), and timesignature (M:) from an uploaded ABC score into plan & meta."""
-    abc_meta = extract_abc_metadata(abc)
-    if not abc_meta:
+def _normalize_language_override(language_override: str) -> str:
+    raw = str(language_override or "").strip()
+    if not raw or raw.lower() == "auto":
+        return ""
+    if raw.lower().startswith("zxx"):
+        return "zxx"
+    return raw.split()[0].strip()
+
+
+def apply_metadata_to_plan(
+    plan_block: str,
+    meta: dict[str, Any],
+    overrides: dict[str, Any],
+) -> tuple[str, dict[str, Any]]:
+    """Patch any non-None metadata fields (bpm, keyscale, timesignature, language, duration) into plan & meta."""
+    if not overrides:
         return plan_block, meta
 
     body = plan_block.removeprefix("<think>").removesuffix("</think>").strip()
@@ -106,19 +118,40 @@ def apply_abc_metadata_to_plan(plan_block: str, meta: dict[str, Any], abc: str) 
         else:
             body = f"{body}\n{field}: {yaml_val}"
 
-    if "bpm" in abc_meta:
-        upsert("bpm", str(int(abc_meta["bpm"])))
-        updated_meta["bpm"] = int(abc_meta["bpm"])
-    if "keyscale" in abc_meta:
-        ks = str(abc_meta["keyscale"])
+    if overrides.get("bpm") is not None:
+        bpm = int(overrides["bpm"])
+        upsert("bpm", str(bpm))
+        updated_meta["bpm"] = bpm
+    if overrides.get("keyscale"):
+        ks = str(overrides["keyscale"]).strip()
         upsert("keyscale", json.dumps(ks, ensure_ascii=False))
         updated_meta["keyscale"] = ks
-    if "timesignature" in abc_meta:
-        ts = int(abc_meta["timesignature"])
+    if overrides.get("timesignature") is not None:
+        ts = int(overrides["timesignature"])
         upsert("timesignature", str(ts))
         updated_meta["timesignature"] = ts
+    if overrides.get("language"):
+        lang = str(overrides["language"]).strip()
+        upsert("language", json.dumps(lang, ensure_ascii=False))
+        updated_meta["language"] = lang
+    if overrides.get("duration") is not None:
+        dur_int = max(1, int(math.ceil(float(overrides["duration"]))))
+        upsert("duration", str(dur_int))
+        updated_meta["duration"] = float(overrides["duration"])
 
     return f"<think>\n{body}\n</think>", updated_meta
+
+
+def apply_abc_metadata_to_plan(plan_block: str, meta: dict[str, Any], abc: str) -> tuple[str, dict[str, Any]]:
+    """Sync BPM (Q:), keyscale (K:), and timesignature (M:) from an uploaded ABC score into plan & meta."""
+    abc_meta = extract_abc_metadata(abc)
+    if not abc_meta:
+        return plan_block, meta
+    return apply_metadata_to_plan(
+        plan_block,
+        meta,
+        {k: abc_meta[k] for k in ("bpm", "keyscale", "timesignature") if k in abc_meta},
+    )
 
 
 def build_direct_plan_from_abc(
@@ -127,10 +160,13 @@ def build_direct_plan_from_abc(
     lyrics: str,
     duration: float,
     abc_meta: dict[str, Any],
+    language_override: str = "",
 ) -> tuple[str, dict[str, Any]]:
-    """Build a valid YAML plan directly from caption/lyrics + ABC header metadata without running planner LLM."""
-    words = re.sub(r"\[[^\]]*\]", " ", lyrics).strip()
-    language = "en" if words else "zxx"
+    """Build a valid YAML plan directly from caption/lyrics + resolved metadata without running planner LLM."""
+    lang = _normalize_language_override(language_override)
+    if not lang:
+        words = re.sub(r"\[[^\]]*\]", " ", lyrics).strip()
+        lang = "en" if words else "zxx"
 
     def quote(s: str) -> str:
         return json.dumps(s, ensure_ascii=False).replace("<", "\\u003c").replace(">", "\\u003e")
@@ -138,12 +174,13 @@ def build_direct_plan_from_abc(
     bpm = int(abc_meta["bpm"])
     keyscale = str(abc_meta["keyscale"])
     timesig = int(abc_meta["timesignature"])
+    dur_yaml = max(1, int(math.ceil(float(duration))))
     lines = [
         f"bpm: {bpm}",
         f"caption: {quote(caption.strip())}",
-        f"duration: {float(duration):.15g}",
+        f"duration: {dur_yaml}",
         f"keyscale: {quote(keyscale)}",
-        f"language: {quote(language)}",
+        f"language: {quote(lang)}",
         f"timesignature: {timesig}",
     ]
     plan_block = "<think>\n" + "\n".join(lines) + "\n</think>"
@@ -152,7 +189,7 @@ def build_direct_plan_from_abc(
         "caption": caption.strip(),
         "duration": float(duration),
         "keyscale": keyscale,
-        "language": language,
+        "language": lang,
         "timesignature": timesig,
     }
     return plan_block, meta
@@ -169,28 +206,60 @@ def resolve_plan_and_score(
     use_abc: bool,
     abc: str,
     loop_depth: int,
+    bpm_override: int = 0,
+    key_override: str = "Auto",
+    time_signature_override: str = "Auto",
+    language_override: str = "Auto",
 ) -> tuple[str, dict[str, Any], str, bool, float]:
-    """Resolve plan, ABC score, and effective duration (auto-syncing Q:/K:/M: and optional duration from ABC)."""
+    """Resolve plan, ABC score, and effective duration (auto-syncing ABC headers and explicit user overrides)."""
     te = clip.cond_stage_model
     supplied_abc = bool(abc and abc.strip())
     abc_meta = extract_abc_metadata(abc) if supplied_abc else {}
 
-    # Duration == 0 means auto-detect from supplied ABC (with 2s tail pad for natural ending), else fallback 30s.
+    user_overrides: dict[str, Any] = {}
+    if int(bpm_override or 0) > 0:
+        user_overrides["bpm"] = int(bpm_override)
+    if key_override and str(key_override).strip().lower() != "auto":
+        user_overrides["keyscale"] = str(key_override).strip()
+    if time_signature_override and str(time_signature_override).strip().lower() != "auto":
+        ts_str = str(time_signature_override).strip()
+        m_ts = re.match(r"(\d+)", ts_str)
+        if m_ts and int(m_ts.group(1)) > 0:
+            user_overrides["timesignature"] = int(m_ts.group(1))
+    user_lang = _normalize_language_override(language_override)
+    if user_lang:
+        user_overrides["language"] = user_lang
+
+    # Merged metadata: ABC headers as defaults, explicit user widgets always take precedence.
+    merged_meta: dict[str, Any] = {}
+    for k in ("bpm", "keyscale", "timesignature"):
+        if k in abc_meta:
+            merged_meta[k] = abc_meta[k]
+    merged_meta.update(user_overrides)
+
+    # Duration == 0 means Auto: match supplied ABC length (+ 2s tail pad), else default 30s.
     eff_duration = float(duration)
+    auto_dur_from_abc = False
     if eff_duration <= 0.0:
-        if "duration_seconds" in abc_meta:
+        if "quarter_notes" in abc_meta and merged_meta.get("bpm"):
+            raw_sec = float(abc_meta["quarter_notes"]) * 60.0 / float(merged_meta["bpm"])
+            eff_duration = max(1.0, min(600.0, round(raw_sec + 2.0, 2)))
+            auto_dur_from_abc = True
+        elif "duration_seconds" in abc_meta:
             eff_duration = max(1.0, min(600.0, round(float(abc_meta["duration_seconds"]) + 2.0, 2)))
+            auto_dur_from_abc = True
         else:
             eff_duration = 30.0
 
-    # If user supplied an ABC with complete Q:/K:/M: headers and no manual plan, construct the plan directly
-    # (faster and guaranteed to match the uploaded score's exact BPM, key, and meter!).
-    if supplied_abc and not plan.strip() and all(k in abc_meta for k in ("bpm", "keyscale", "timesignature")):
+    # If user supplied an ABC and all 3 core musical fields (BPM/key/meter) are known (and no raw manual plan),
+    # construct the plan directly without running the planner LLM (faster & 100% faithful to ABC + overrides).
+    if supplied_abc and not plan.strip() and all(k in merged_meta for k in ("bpm", "keyscale", "timesignature")):
         plan_block, meta = build_direct_plan_from_abc(
             caption=caption,
             lyrics=lyrics,
             duration=eff_duration,
-            abc_meta=abc_meta,
+            abc_meta=merged_meta,
+            language_override=user_lang,
         )
         return plan_block, meta, abc, True, eff_duration
 
@@ -206,9 +275,12 @@ def resolve_plan_and_score(
     )
     plan_block, meta = te._plan(tokens)
 
-    # If an ABC was supplied with partial headers and no manual plan, sync whichever headers are present.
-    if supplied_abc and not plan.strip() and abc_meta:
-        plan_block, meta = apply_abc_metadata_to_plan(plan_block, meta, abc)
+    # Apply metadata overrides BEFORE auto-generating any ABC score so te._abc obeys them too.
+    patch = dict(user_overrides) if plan.strip() else dict(merged_meta)
+    if auto_dur_from_abc:
+        patch["duration"] = eff_duration
+    if patch:
+        plan_block, meta = apply_metadata_to_plan(plan_block, meta, patch)
 
     score = abc
     effective_use_abc = bool(use_abc or supplied_abc)
@@ -654,6 +726,10 @@ def run_guided_generation_pipeline(
     timeline_caption_b: str = "",
     dit_caption_override: str = "",
     negative_dit_caption: str = "",
+    bpm_override: int = 0,
+    key_override: str = "Auto",
+    time_signature_override: str = "Auto",
+    language_override: str = "Auto",
     prefix_codes: Optional[list[int]] = None,
     parent_bundle_sha256: Optional[str] = None,
 ) -> tuple[list[list[Any]], list[list[Any]], float, dict[str, Any]]:
@@ -683,6 +759,10 @@ def run_guided_generation_pipeline(
             use_abc=use_abc,
             abc=abc,
             loop_depth=loop_depth,
+            bpm_override=bpm_override,
+            key_override=key_override,
+            time_signature_override=time_signature_override,
+            language_override=language_override,
         )
 
         primary_text = build_music_prefix_text(
@@ -794,6 +874,7 @@ def run_guided_generation_pipeline(
         peak_vram_mb = None
     runtime_sec = time.perf_counter() - tic
 
+    eff_lang = _normalize_language_override(language_override)
     eff_dit_caption = dit_caption_override.strip() or str(meta.get("caption") or caption)
     pos_cond = encode_dit_conditioning(
         clip,
@@ -802,6 +883,7 @@ def run_guided_generation_pipeline(
         lyrics=lyrics,
         meta=meta,
         duration=eff_duration,
+        language_override=eff_lang,
     )
     neg_dit_cap = negative_dit_caption.strip() or negative_caption.strip()
     neg_cond = encode_dit_conditioning(
@@ -811,6 +893,7 @@ def run_guided_generation_pipeline(
         lyrics=lyrics,
         meta=meta,
         duration=eff_duration,
+        language_override=eff_lang,
     )
 
     cfg_dict = asdict(sampler_cfg)

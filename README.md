@@ -53,6 +53,9 @@ Drag any workflow from the `workflows/` folder straight into ComfyUI:
 
 On **`ACE Flash · Guided Music Generator`**:
 
+- **`duration` / `bpm` / `key` / `time_signature` / `language`** *(default `0` / `Auto`)*  
+  - Leave at `0` / `Auto` to automatically import BPM, key, time signature, and full song length from your uploaded `.abc` file (or let ACE choose on a 30 s default if no `.abc` is loaded).  
+  - Or set any of them directly to lock tempo, key, meter, language, or length yourself.
 - **`style_strength`** *(default `1.2`)*  
   - **Higher (`1.0 – 1.6`):** Makes ACE commit much harder to your `caption` (and steer away from `negative_caption` if you filled it in).  
   - **`0.0`:** Turns style steering off.  

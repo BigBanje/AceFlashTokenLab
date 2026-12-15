@@ -146,8 +146,10 @@ def format_diagnostics(bundle: dict[str, Any]) -> str:
     """Human-readable experimental log block for ComfyUI preview / benchmark notes."""
     ts = bundle.get("telemetry_summary", {})
     sc = bundle.get("sampler_config", {})
+    meta = bundle.get("meta") or {}
     lines = [
-        f"ACE Token Lab  |  {bundle['num_frames']} frames ({bundle['actual_seconds']:.2f} s @ {FRAMES_PER_SECOND} Hz)",
+        f"ACE Token Lab  |  {bundle['num_frames']} frames ({bundle['actual_seconds']:.2f} s @ {FRAMES_PER_SECOND} Hz)  |  target: {bundle.get('requested_duration', 0.0):.1f} s",
+        f"Meta: bpm={meta.get('bpm', 'N/A')}  |  key={meta.get('keyscale', 'N/A')}  |  time_sig={meta.get('timesignature', 'N/A')}  |  lang={meta.get('language', 'N/A')}  |  abc={'yes' if bundle.get('use_abc') else 'no'}",
         f"codes_sha256: {bundle['codes_sha256'][:16]}...  |  seed: {bundle['seed']}  |  loop_depth: {bundle['loop_depth']}  |  kv: {bundle['kv_cache_mode']}",
     ]
     if bundle.get("runtime_seconds") is not None:

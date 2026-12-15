@@ -220,6 +220,26 @@ E8z4G4|
             treat_abc_score(no_chord_abc, "Chords only")
         self.assertEqual(len(SCORE_TREATMENT_MODES), 4)
 
+    def test_extract_abc_metadata_tolerant_fallback_for_nonstandard_abc(self):
+        # Single-voice ABC with M:C, bare Q:120, pickup bar, fractional note, Z4|, and |] ending.
+        quirky_abc = """\
+X:1
+T:Folk Tune
+M:C
+L:1/8
+Q:"Moderato" 120
+K:G major clef=treble
+G2 | "G"B2 c/2d/2 e2 d2 | Z4 | "D7"A4 F4 | "G"G6 |]
+"""
+        m = extract_abc_metadata(quirky_abc)
+        self.assertEqual(m["bpm"], 120)
+        self.assertEqual(m["keyscale"], "G major")
+        self.assertEqual(m["meter"], "4/4")
+        self.assertEqual(m["timesignature"], 4)
+        # 1 (pickup) + 1 + 4 (Z4) + 1 + 1 = 8 bars of 4/4 at 120 BPM = 32 quarter notes = 16.0 s
+        self.assertEqual(m["bars"], 8)
+        self.assertAlmostEqual(m["duration_seconds"], 16.0, places=2)
+
 
 if __name__ == "__main__":
     unittest.main()

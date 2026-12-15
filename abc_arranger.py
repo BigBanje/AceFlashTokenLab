@@ -1073,11 +1073,118 @@ def treat_abc_score(abc: str, treatment: str = "Preserve original") -> tuple[str
     return out_abc, f"Chords only ({chord_count} chord symbol(s) kept across {total_bars} bars)"
 
 
-def extract_abc_metadata(abc: str) -> dict[str, object]:
-    """Extract BPM, keyscale, time signature, bar count, and estimated duration from an ACE ABC score.
+def _parse_abc_meter_str(raw: str) -> Optional[str]:
+    """Normalize an ABC M: header value ('4/4', 'C', 'C|', '6/8', etc.) to 'num/den'."""
+    m_str = raw.strip().replace(" ", "")
+    if not m_str:
+        return None
+    if m_str == "C":
+        return "4/4"
+    if m_str == "C|":
+        return "2/2"
+    m = re.fullmatch(r"(\d+)/(\d+)", m_str)
+    if m and int(m.group(1)) > 0 and int(m.group(2)) > 0:
+        return f"{int(m.group(1))}/{int(m.group(2))}"
+    return None
 
-    Works on both full two-voice ACE/SheetSage2 scores (computing exact bar duration) and
-    partial/single-voice ABC headers (extracting Q:, K:, M: safely without failing).
+
+def _parse_abc_bpm_str(raw: str) -> Optional[int]:
+    """Parse standard ABC Q: tempo strings ('1/4=118', '\"Moderato\" 3/8=90', '120') into quarter-note BPM."""
+    text = raw.strip()
+    if not text:
+        return None
+    # Strip optional quoted tempo label like "Allegro"
+    text = re.sub(r'"[^"]*"', "", text).strip()
+    m_frac = re.search(r"(\d+)\s*/\s*(\d+)\s*=\s*(\d+(?:\.\d+)?)", text)
+    if m_frac and int(m_frac.group(2)) > 0:
+        bpm = round(float(m_frac.group(3)) * 4.0 * int(m_frac.group(1)) / int(m_frac.group(2)))
+        if 10 <= bpm <= 300:
+            return int(bpm)
+    m_num = re.fullmatch(r"(\d+(?:\.\d+)?)", text)
+    if m_num:
+        bpm = round(float(m_num.group(1)))
+        if 10 <= bpm <= 300:
+            return int(bpm)
+    return None
+
+
+def _estimate_abc_bars_and_quarters(text: str, default_meter: str) -> tuple[int, float]:
+    """Tolerant bar & quarter-note counter for ABC scores that don't satisfy strict ACE two-voice parsing.
+
+    Handles pickup bars, `|]` / `||` / `|:` / `:|` barlines, fractional notes, and single-voice ABCs.
+    """
+    lines = text.splitlines()
+    in_body = False
+    has_vocal_voice = bool(re.search(r"(?m)^V:\s*Vocal\b", text))
+    active_voice: Optional[str] = None
+    first_voice: Optional[str] = None
+    cur_meter = default_meter or "4/4"
+    total_bars = 0
+    quarter_notes = 0.0
+
+    for raw_line in lines:
+        s = raw_line.strip()
+        if not in_body:
+            if re.match(r"^K\s*:", s):
+                in_body = True
+            continue
+        if not s or s.startswith("%"):
+            continue
+
+        vm = re.match(r"^V:\s*(\S+)", s)
+        if vm:
+            active_voice = vm.group(1)
+            if first_voice is None:
+                first_voice = active_voice
+            continue
+
+        # Only count one voice stream (prefer Vocal, otherwise the first voice encountered).
+        if has_vocal_voice and active_voice != "Vocal":
+            continue
+        if not has_vocal_voice and first_voice is not None and active_voice != first_voice:
+            continue
+
+        mm = re.match(r"^M:\s*(.+)$", s)
+        if mm:
+            parsed_m = _parse_abc_meter_str(mm.group(1))
+            if parsed_m:
+                cur_meter = parsed_m
+            continue
+        if re.match(r"^[A-Za-z]:", s):
+            continue
+
+        # Remove quoted chord symbols so characters inside quotes aren't mistaken for barlines/Z rests.
+        cleaned = re.sub(r'"[^"]*"', "", s)
+        # Split into segments by barlines (|, ||, |], [|, |:, :|, ::) while preserving inline [M:...].
+        parts = re.split(r"(?:\|\||\|\]|\[\||\|:|:\||::|\|)", cleaned)
+        # Trailing empty segment after the last barline is not a bar.
+        if parts and not parts[-1].strip():
+            parts = parts[:-1]
+        for seg in parts:
+            seg = seg.strip()
+            if not seg:
+                continue
+            for inline_m in re.findall(r"\[M:\s*([^\]]+)\]", seg):
+                parsed_m = _parse_abc_meter_str(inline_m)
+                if parsed_m:
+                    cur_meter = parsed_m
+            seg_no_tags = re.sub(r"\[[A-Za-z]:[^\]]*\]", "", seg).strip()
+            if not seg_no_tags:
+                continue
+            z_match = re.fullmatch(r"Z(\d*)", seg_no_tags)
+            bar_count = int(z_match.group(1) or 1) if z_match else 1
+            bar_count = max(1, min(bar_count, 2000))
+            total_bars += bar_count
+            quarter_notes += bar_count * float(Fraction(cur_meter) * 4)
+
+    return total_bars, quarter_notes
+
+
+def extract_abc_metadata(abc: str) -> dict[str, object]:
+    """Extract BPM, keyscale, time signature, bar count, quarter notes, and duration from an ABC score.
+
+    Works on strict two-voice ACE/SheetSage2 scores (computing exact bar-by-bar duration) and falls
+    back cleanly to a tolerant bar counter for ABCs with pickup bars, double barlines, or single voices.
     """
     if not isinstance(abc, str) or not abc.strip():
         return {}
@@ -1091,40 +1198,45 @@ def extract_abc_metadata(abc: str) -> dict[str, object]:
 
     meta: dict[str, object] = {}
 
-    q = re.fullmatch(r"(\d+)\s*/\s*(\d+)\s*=\s*(\d+(?:\.\d+)?)", field("Q"))
-    if q and int(q.group(2)) > 0:
-        bpm = round(float(q.group(3)) * 4.0 * int(q.group(1)) / int(q.group(2)))
-        if 10 <= bpm <= 300:
-            meta["bpm"] = int(bpm)
+    bpm_val = _parse_abc_bpm_str(field("Q"))
+    if bpm_val is not None:
+        meta["bpm"] = bpm_val
 
-    m_str = field("M").replace(" ", "")
-    if m_str in ("4/4", "3/4", "6/8", "2/4", "5/4", "7/8", "12/8"):
+    m_str = _parse_abc_meter_str(field("M"))
+    if m_str is not None:
         meta["meter"] = m_str
         meta["timesignature"] = int(m_str.split("/")[0])
 
     k_raw = field("K")
-    km = re.fullmatch(r"([A-G](?:#|b|♯|♭)?)(?:\s*(m|min|minor|maj|major))?", k_raw, re.I)
-    if km:
-        note = km.group(1)[0].upper() + km.group(1)[1:].replace("♯", "#").replace("♭", "b")
-        is_min = (km.group(2) or "").lower() in ("m", "min", "minor")
-        meta["keyscale"] = f"{note} {'minor' if is_min else 'major'}"
+    if k_raw and k_raw.lower() not in ("none", "n/a"):
+        km = re.match(r"([A-G](?:#|b|♯|♭)?)(?:\s*(m|min|minor|maj|major)\b)?", k_raw, re.I)
+        if km:
+            note = km.group(1)[0].upper() + km.group(1)[1:].replace("♯", "#").replace("♭", "b")
+            is_min = (km.group(2) or "").lower() in ("m", "min", "minor")
+            meta["keyscale"] = f"{note} {'minor' if is_min else 'major'}"
 
-    # Compute exact musical duration when the score parses cleanly and has a BPM.
+    # Compute exact musical duration via strict parser first, falling back to tolerant bar counting.
+    total_bars = 0
+    quarter_notes = 0.0
     try:
         parsed = parse_score(text)
         total_bars = sum(len(blk.vocal_bars) for blk in parsed.blocks)
-        meta["bars"] = total_bars
-        bpm_val = meta.get("bpm") or parsed.bpm
-        if bpm_val and float(bpm_val) > 0:
-            quarter_notes = sum(
-                float(Fraction(bar.length) * parsed.unit * 4)
-                for blk in parsed.blocks
-                for bar in blk.vocal_bars
-            )
-            exact_seconds = quarter_notes * 60.0 / float(bpm_val)
-            meta["duration_seconds"] = round(exact_seconds, 2)
+        quarter_notes = sum(
+            float(Fraction(bar.length) * parsed.unit * 4)
+            for blk in parsed.blocks
+            for bar in blk.vocal_bars
+        )
+        if "bpm" not in meta and parsed.bpm:
+            meta["bpm"] = int(round(parsed.bpm))
     except ValueError:
-        pass
+        total_bars, quarter_notes = _estimate_abc_bars_and_quarters(text, str(meta.get("meter") or "4/4"))
+
+    if total_bars > 0:
+        meta["bars"] = total_bars
+        meta["quarter_notes"] = round(quarter_notes, 4)
+        eff_bpm = meta.get("bpm")
+        if eff_bpm and float(eff_bpm) > 0:
+            meta["duration_seconds"] = round(quarter_notes * 60.0 / float(eff_bpm), 2)
 
     return meta
 

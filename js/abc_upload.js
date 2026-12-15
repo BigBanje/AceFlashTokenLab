@@ -14,6 +14,53 @@ app.registerExtension({
             if (!fileWidget) {
                 return result;
             }
+
+            // Non-serialized live metadata badge (shows BPM, key, meter, and duration right on the node).
+            const infoWidget = {
+                name: "abc_meta_preview",
+                type: "ACE_ABC_META",
+                value: "",
+                serialize: false,
+                options: { serialize: false },
+                computeSize: () => [0, 22],
+                draw(ctx, node, width, y, height) {
+                    const text = this.value || "No .abc selected (upload or pick one above)";
+                    ctx.save();
+                    ctx.font = "11px sans-serif";
+                    ctx.fillStyle = this.value ? "#9fd8a6" : "#888";
+                    ctx.textBaseline = "middle";
+                    ctx.fillText(text, 14, y + height * 0.5, Math.max(40, width - 28));
+                    ctx.restore();
+                },
+            };
+
+            const refreshInfo = async (name) => {
+                if (!name || name === "(none)") {
+                    infoWidget.value = "";
+                    app.graph.setDirtyCanvas(true, true);
+                    return;
+                }
+                try {
+                    const resp = await api.fetchApi(
+                        `/ace_flash_token_lab/abc_info?name=${encodeURIComponent(name)}`
+                    );
+                    if (resp.ok) {
+                        const data = await resp.json();
+                        infoWidget.value = data.badge || "Loaded (no Q:/K:/M: headers found)";
+                        app.graph.setDirtyCanvas(true, true);
+                    }
+                } catch {
+                    // Ignore silently if backend route unavailable.
+                }
+            };
+
+            const origCallback = fileWidget.callback;
+            fileWidget.callback = function (val) {
+                const r = origCallback ? origCallback.apply(this, arguments) : undefined;
+                refreshInfo(val);
+                return r;
+            };
+
             const fileInput = document.createElement("input");
             fileInput.type = "file";
             fileInput.accept = ".abc,.txt,text/plain";
@@ -24,21 +71,46 @@ app.registerExtension({
                 const file = fileInput.files?.[0];
                 if (!file) return;
                 try {
+                    // Prefer dedicated .abc endpoint; fall back to /upload/image if unavailable.
                     const body = new FormData();
-                    body.append("image", file, file.name);
-                    body.append("type", "input");
-                    body.append("overwrite", "true");
-                    const resp = await api.fetchApi("/upload/image", { method: "POST", body });
-                    if (!resp.ok) {
-                        throw new Error(`Upload failed (${resp.status})`);
+                    body.append("file", file, file.name);
+                    let resp = await api.fetchApi("/ace_flash_token_lab/upload_abc", { method: "POST", body });
+                    let uploadedName = "";
+                    let badge = "";
+                    if (resp.ok) {
+                        const data = await resp.json();
+                        uploadedName = data.name;
+                        badge = data.badge || "";
+                    } else if (resp.status === 404) {
+                        const fallback = new FormData();
+                        fallback.append("image", file, file.name);
+                        fallback.append("type", "input");
+                        fallback.append("overwrite", "true");
+                        resp = await api.fetchApi("/upload/image", { method: "POST", body: fallback });
+                        if (!resp.ok) {
+                            throw new Error(`Upload failed (${resp.status})`);
+                        }
+                        const data = await resp.json();
+                        uploadedName = data.subfolder ? `${data.subfolder}/${data.name}` : data.name;
+                    } else {
+                        let msg = `Upload failed (${resp.status})`;
+                        try {
+                            const errData = await resp.json();
+                            if (errData?.error) msg = errData.error;
+                        } catch {}
+                        throw new Error(msg);
                     }
-                    const data = await resp.json();
-                    const uploadedName = data.subfolder ? `${data.subfolder}/${data.name}` : data.name;
+
                     if (Array.isArray(fileWidget.options?.values) && !fileWidget.options.values.includes(uploadedName)) {
                         fileWidget.options.values.push(uploadedName);
                     }
                     fileWidget.value = uploadedName;
-                    fileWidget.callback?.(uploadedName);
+                    if (badge) {
+                        infoWidget.value = badge;
+                    } else {
+                        await refreshInfo(uploadedName);
+                    }
+                    if (origCallback) origCallback.call(fileWidget, uploadedName);
                     app.graph.setDirtyCanvas(true, true);
                 } catch (err) {
                     alert("Could not upload ABC file: " + (err?.message || err));
@@ -47,9 +119,26 @@ app.registerExtension({
                 }
             });
 
-            this.addWidget("button", "Upload .abc file", null, () => {
+            const uploadBtn = this.addWidget("button", "Upload .abc file", null, () => {
                 fileInput.click();
             });
+            uploadBtn.serialize = false;
+            this.addCustomWidget(infoWidget);
+
+            const origConfigure = this.onConfigure;
+            this.onConfigure = function () {
+                const r = origConfigure ? origConfigure.apply(this, arguments) : undefined;
+                setTimeout(() => refreshInfo(fileWidget.value), 50);
+                return r;
+            };
+
+            const origRemoved = this.onRemoved;
+            this.onRemoved = function () {
+                fileInput.remove();
+                return origRemoved ? origRemoved.apply(this, arguments) : undefined;
+            };
+
+            setTimeout(() => refreshInfo(fileWidget.value), 50);
             return result;
         };
     },

@@ -105,6 +105,66 @@ SCORE_MODE_MAP = {
     "Full score": "full_vs_no_abc",
 }
 
+KEY_OPTIONS = (
+    "Auto",
+    "C major",
+    "C minor",
+    "C# major",
+    "C# minor",
+    "Db major",
+    "Db minor",
+    "D major",
+    "D minor",
+    "Eb major",
+    "Eb minor",
+    "E major",
+    "E minor",
+    "F major",
+    "F minor",
+    "F# major",
+    "F# minor",
+    "Gb major",
+    "Gb minor",
+    "G major",
+    "G minor",
+    "Ab major",
+    "Ab minor",
+    "A major",
+    "A minor",
+    "Bb major",
+    "Bb minor",
+    "B major",
+    "B minor",
+)
+
+TIME_SIG_OPTIONS = (
+    "Auto",
+    "4/4",
+    "3/4",
+    "6/8",
+    "2/4",
+    "5/4",
+    "7/8",
+    "12/8",
+)
+
+LANGUAGE_OPTIONS = (
+    "Auto",
+    "en",
+    "es",
+    "fr",
+    "de",
+    "it",
+    "pt",
+    "ja",
+    "ko",
+    "zh",
+    "ru",
+    "hi",
+    "ar",
+    "zxx (Instrumental)",
+)
+
 
 class ACEFlashGuidedGenerator:
     """Clean, shareable guided music-token generator for ACE Music V1 Flash."""
@@ -144,11 +204,42 @@ class ACEFlashGuidedGenerator:
                 "duration": (
                     "FLOAT",
                     {
-                        "default": 30.0,
+                        "default": 0.0,
                         "min": 0.0,
                         "max": 600.0,
-                        "step": 0.04,
-                        "tooltip": "Maximum song length in seconds. Set to 0 when using an ABC score to auto-match the full score's length.",
+                        "step": 0.5,
+                        "tooltip": "Song length in seconds. 0 = Auto (matches your uploaded .abc length, or defaults to 30 s with no .abc).",
+                    },
+                ),
+                "bpm": (
+                    "INT",
+                    {
+                        "default": 0,
+                        "min": 0,
+                        "max": 300,
+                        "step": 1,
+                        "tooltip": "Tempo in BPM. 0 = Auto (imports from uploaded .abc, or lets ACE choose).",
+                    },
+                ),
+                "key": (
+                    list(KEY_OPTIONS),
+                    {
+                        "default": "Auto",
+                        "tooltip": "Musical key. Auto imports from uploaded .abc, or lets ACE choose.",
+                    },
+                ),
+                "time_signature": (
+                    list(TIME_SIG_OPTIONS),
+                    {
+                        "default": "Auto",
+                        "tooltip": "Time signature. Auto imports from uploaded .abc, or lets ACE choose.",
+                    },
+                ),
+                "language": (
+                    list(LANGUAGE_OPTIONS),
+                    {
+                        "default": "Auto",
+                        "tooltip": "Vocal language. Auto detects from lyrics (or instrumental when lyrics are blank).",
                     },
                 ),
                 "seed": (
@@ -235,6 +326,10 @@ class ACEFlashGuidedGenerator:
         negative_caption,
         lyrics,
         duration,
+        bpm,
+        key,
+        time_signature,
+        language,
         seed,
         style_strength,
         score_adherence,
@@ -335,6 +430,10 @@ class ACEFlashGuidedGenerator:
             negative_caption=negative_caption,
             timeline_caption_b=timeline_b,
             dit_caption_override=str(adv.get("dit_caption_override", "") or ""),
+            bpm_override=int(bpm),
+            key_override=str(key),
+            time_signature_override=str(time_signature),
+            language_override=str(language),
             prefix_codes=prefix_codes,
             parent_bundle_sha256=parent_sha,
         )
@@ -859,6 +958,21 @@ class ACEFlashLoadABCFile:
     CATEGORY = CATEGORY
 
     @classmethod
+    def VALIDATE_INPUTS(cls, abc_file, paste_abc=""):
+        if not abc_file or abc_file == "(none)":
+            return True
+        try:
+            import folder_paths
+
+            root = Path(folder_paths.get_input_directory()).resolve()
+            path = (root / abc_file).resolve()
+            if path.is_relative_to(root) and path.is_file():
+                return True
+            return f"ABC file not found in ComfyUI/input: {abc_file}"
+        except Exception:
+            return True
+
+    @classmethod
     def IS_CHANGED(cls, abc_file, paste_abc=""):
         if not abc_file or abc_file == "(none)":
             return paste_abc
@@ -1005,6 +1119,91 @@ class ACEFlashSaveABCFile:
         rel = path.relative_to(root).as_posix()
         print(f"[ACE Token Lab] Saved ABC score: {path}")
         return {"ui": {"text": [abc]}, "result": (rel,)}
+
+
+def _format_abc_meta_badge(meta: dict[str, Any]) -> str:
+    parts: list[str] = []
+    if "bpm" in meta:
+        parts.append(f"{meta['bpm']} BPM")
+    if "keyscale" in meta:
+        parts.append(str(meta["keyscale"]))
+    if "meter" in meta:
+        parts.append(str(meta["meter"]))
+    if "bars" in meta:
+        parts.append(f"{meta['bars']} bars")
+    if "duration_seconds" in meta and float(meta["duration_seconds"]) > 0:
+        secs = float(meta["duration_seconds"])
+        mins, rem = divmod(int(round(secs)), 60)
+        parts.append(f"~{mins}:{rem:02d} ({secs:.1f}s)" if mins else f"~{secs:.1f}s")
+    return " · ".join(parts)
+
+
+def _register_abc_http_routes() -> None:
+    """Register dedicated ComfyUI endpoints for reliable .abc upload and live metadata inspection."""
+    try:
+        from aiohttp import web
+        import folder_paths
+        from server import PromptServer
+    except Exception:
+        return
+
+    server = getattr(PromptServer, "instance", None)
+    if server is None or getattr(server, "_ace_token_lab_abc_routes", False):
+        return
+    server._ace_token_lab_abc_routes = True
+
+    @server.routes.post("/ace_flash_token_lab/upload_abc")
+    async def upload_abc_route(request):
+        try:
+            post = await request.post()
+            upload = post.get("file") or post.get("image")
+            if upload is None or not hasattr(upload, "file"):
+                return web.json_response({"error": "No file uploaded."}, status=400)
+            raw_name = Path(getattr(upload, "filename", "score.abc")).name
+            safe_name = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", raw_name).strip(" .") or "score.abc"
+            if Path(safe_name).suffix.lower() not in (".abc", ".txt"):
+                safe_name = safe_name + ".abc"
+            data = upload.file.read(5 * 1024 * 1024 + 1)
+            if len(data) > 5 * 1024 * 1024:
+                return web.json_response({"error": "ABC file exceeds 5 MB limit."}, status=413)
+            text = data.decode("utf-8", errors="replace").lstrip("\ufeff")
+            if "\x00" in text or not text.strip():
+                return web.json_response({"error": "Uploaded file is empty or not valid text."}, status=400)
+            root = Path(folder_paths.get_input_directory()).resolve()
+            dest = (root / safe_name).resolve()
+            if not dest.is_relative_to(root):
+                return web.json_response({"error": "Invalid filename."}, status=400)
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            dest.write_text(text, encoding="utf-8")
+            meta = extract_abc_metadata(text)
+            return web.json_response(
+                {
+                    "name": dest.relative_to(root).as_posix(),
+                    "meta": meta,
+                    "badge": _format_abc_meta_badge(meta),
+                }
+            )
+        except Exception as exc:
+            return web.json_response({"error": str(exc)}, status=500)
+
+    @server.routes.get("/ace_flash_token_lab/abc_info")
+    async def abc_info_route(request):
+        rel = (request.query.get("name") or "").strip()
+        if not rel or rel == "(none)":
+            return web.json_response({"meta": {}, "badge": ""})
+        try:
+            root = Path(folder_paths.get_input_directory()).resolve()
+            path = (root / rel).resolve()
+            if not path.is_relative_to(root) or not path.is_file():
+                return web.json_response({"meta": {}, "badge": "File not found"}, status=404)
+            text = path.read_text(encoding="utf-8", errors="replace").lstrip("\ufeff")
+            meta = extract_abc_metadata(text)
+            return web.json_response({"meta": meta, "badge": _format_abc_meta_badge(meta)})
+        except Exception as exc:
+            return web.json_response({"error": str(exc)}, status=500)
+
+
+_register_abc_http_routes()
 
 
 NODE_CLASS_MAPPINGS = {
