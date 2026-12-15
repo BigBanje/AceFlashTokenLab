@@ -268,6 +268,7 @@ class TestFlashEngineMock(unittest.TestCase):
         expected = {
             "ACEFlashGuidedGenerator",
             "ACEFlashAdvancedOptions",
+            "ACEFlashLoadABCFile",
             "ACEFlashCreativeABCArranger",
             "ACEFlashSaveTokenBundle",
             "ACEFlashLoadTokenBundle",

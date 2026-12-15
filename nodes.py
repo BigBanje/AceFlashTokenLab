@@ -806,9 +806,87 @@ class ACEFlashCreativeABCArranger:
         return arranged, report
 
 
+class ACEFlashLoadABCFile:
+    """Upload or select an .abc score file from ComfyUI/input (with optional paste fallback)."""
+
+    @classmethod
+    def _list_abc_files(cls) -> list[str]:
+        try:
+            import folder_paths
+
+            root = Path(folder_paths.get_input_directory()).resolve()
+            found = sorted(
+                p.relative_to(root).as_posix()
+                for p in root.rglob("*")
+                if p.is_file() and p.suffix.lower() in (".abc", ".txt")
+            )
+            return ["(none)"] + found
+        except Exception:
+            return ["(none)"]
+
+    @classmethod
+    def INPUT_TYPES(cls):
+        return {
+            "required": {
+                "abc_file": (
+                    cls._list_abc_files(),
+                    {
+                        "default": "(none)",
+                        "tooltip": "Choose an uploaded .abc file from ComfyUI/input, or click 'Upload .abc file'.",
+                    },
+                ),
+            },
+            "optional": {
+                "paste_abc": (
+                    "STRING",
+                    {
+                        "multiline": True,
+                        "default": "",
+                        "dynamicPrompts": False,
+                        "tooltip": "Optional: paste ABC text directly (used only if abc_file is '(none)').",
+                    },
+                ),
+            },
+        }
+
+    RETURN_TYPES = ("STRING", "STRING")
+    RETURN_NAMES = ("abc", "source_info")
+    FUNCTION = "load_abc"
+    CATEGORY = CATEGORY
+
+    @classmethod
+    def IS_CHANGED(cls, abc_file, paste_abc=""):
+        if not abc_file or abc_file == "(none)":
+            return paste_abc
+        try:
+            import folder_paths
+
+            root = Path(folder_paths.get_input_directory()).resolve()
+            path = (root / abc_file).resolve()
+            if path.is_relative_to(root) and path.is_file():
+                st = path.stat()
+                return f"{path}:{st.st_mtime_ns}:{st.st_size}"
+        except Exception:
+            pass
+        return float("nan")
+
+    def load_abc(self, abc_file, paste_abc=""):
+        if abc_file and abc_file != "(none)":
+            import folder_paths
+
+            root = Path(folder_paths.get_input_directory()).resolve()
+            path = (root / abc_file).resolve()
+            if not path.is_relative_to(root) or not path.is_file():
+                raise ValueError(f"ABC file not found in ComfyUI/input: {abc_file}")
+            text = path.read_text(encoding="utf-8", errors="replace").lstrip("\ufeff")
+            return text, f"Loaded {abc_file} ({len(text.splitlines())} lines)"
+        return paste_abc or "", "Using pasted ABC" if (paste_abc or "").strip() else "No ABC supplied"
+
+
 NODE_CLASS_MAPPINGS = {
     "ACEFlashGuidedGenerator": ACEFlashGuidedGenerator,
     "ACEFlashAdvancedOptions": ACEFlashAdvancedOptions,
+    "ACEFlashLoadABCFile": ACEFlashLoadABCFile,
     "ACEFlashCreativeABCArranger": ACEFlashCreativeABCArranger,
     "ACEFlashSaveTokenBundle": ACEFlashSaveTokenBundle,
     "ACEFlashLoadTokenBundle": ACEFlashLoadTokenBundle,
@@ -820,6 +898,7 @@ NODE_CLASS_MAPPINGS = {
 NODE_DISPLAY_NAME_MAPPINGS = {
     "ACEFlashGuidedGenerator": "ACE Flash · Guided Music Generator",
     "ACEFlashAdvancedOptions": "ACE Flash · Advanced Options",
+    "ACEFlashLoadABCFile": "ACE Flash · Load ABC File",
     "ACEFlashCreativeABCArranger": "ACE Flash · Creative ABC Arranger",
     "ACEFlashSaveTokenBundle": "ACE Flash · Save Token Bundle",
     "ACEFlashLoadTokenBundle": "ACE Flash · Load Token Bundle",
