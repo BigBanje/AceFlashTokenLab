@@ -1,14 +1,14 @@
 # ACE Flash Token Lab
 
-A ComfyUI custom node pack that gives you **more musical control, cleaner audio, and stronger style steering** for **ACE Music V1 Flash**—with no model retraining and no changes to ComfyUI core.
+A ComfyUI custom node pack that gives you **more musical control, cleaner audio, and stronger style steering** for **ACE Music V1 Flash**.
 
 ---
 
-### Why Use This?
-- **Stronger style & vocal control (`style_strength` + `negative_caption`):** Push ACE harder toward the exact genre, voice, instruments, and production you describe—and optionally push away from traits you don't want (like muddy reverb, overly glossy mixes, harsh distortion, or generic defaults).
-- **Cleaner vocals & quieter backgrounds (`sampler_preset`):** Cuts down on quiet-passage static and muffled held notes while keeping phrasing natural and expressive.
-- **Turn ABC scores into flexible inspiration (`score_adherence`):** Keep your chord progression locked while loosening the melody for fresh variations, or tighten it up when you want ACE to follow your notes closely.
-- **Upgrade simple ABC scores (`Creative ABC Arranger`):** Add richer chords (slash bass, jazz extensions, turnarounds), simplify busy melodies, add instrumental counterlines, or transpose keys in one click.
+### The tools:
+- **Stronger style & vocal control (`style_strength` + `negative_caption`):** Push ACE harder toward the exact genre, voice, instruments, and production you describe. Optional "negative prompting" from traits you don't want (experimental).
+- **Cleaner vocals & quieter backgrounds (`sampler_preset`):** Sharper voices with less muffle and static (experimental, see readme for details)
+- **Turn ABC scores into flexible inspiration (`score_adherence`):** Adjust how much your .abc influences the generated song.
+- **Upgrade simple ABC scores (`Creative ABC Arranger`):** Add richer chords (slash bass, jazz extensions, turnarounds), simplify busy melodies, add instrumental counterlines, or transpose keys in one click. (experimental)
 - **Save & re-mix your favorite takes (`Token Replay Studio`):** Save the exact musical performance of a take you love, then re-render it with different recording/mix descriptions or seeds in seconds—without losing the melody or phrasing.
 
 ---
@@ -31,11 +31,9 @@ git clone https://github.com/BigBanje/AceFlashTokenLab.git
 ### Option 3 — ZIP Download
 Download `ACEFlashTokenLab_v1.0.zip` from **Releases**, extract the `ACEFlashTokenLab` folder into `ComfyUI/custom_nodes/`, and restart ComfyUI.
 
-*(No extra Python packages required—works with standard ComfyUI + ACE Music V1 Flash.)*
-
 ---
 
-## Getting Started (3 Ready-to-Use Workflows)
+## Getting Started (3 Workflows)
 
 Drag any workflow from the `workflows/` folder straight into ComfyUI:
 
@@ -69,7 +67,7 @@ On **`ACE Flash · Guided Music Generator`**:
   - **`Expressive & Bold`:** More creative variety while still preventing stuck loops.  
   - **`Native ComfyUI`:** Stock ComfyUI sampling for direct A/B comparison.
 
-Want deeper knobs (time-varying caption crossfades, continuing a song from a specific timestamp, custom guidance schedules, or manual sampler settings)? Connect the optional **`ACE Flash · Advanced Options`** node—otherwise you never need to touch it.
+Want deeper knobs (time-varying caption crossfades, continuing a song from a specific timestamp, custom guidance schedules, or manual sampler settings)? Connect the optional **`ACE Flash · Advanced Options`** node.
 
 ---
 
