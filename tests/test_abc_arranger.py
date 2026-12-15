@@ -12,11 +12,13 @@ from ACEFlashTokenLab.abc_arranger import (
     HARMONY_MODES,
     INS_ARRANGEMENT_MODES,
     MELODY_SKELETON_MODES,
+    SCORE_TREATMENT_MODES,
     arrange_abc,
     extract_abc_metadata,
     parse_score,
     render_score,
     strip_melody_keep_chords,
+    treat_abc_score,
 )
 
 # Representative SheetSage2 4/4 L:1/32 score (matching real transcribed pop output).
@@ -169,6 +171,54 @@ class TestABCArranger(unittest.TestCase):
         self.assertEqual(m2["timesignature"], 4)
         self.assertEqual(m2["bars"], 12)
         self.assertAlmostEqual(m2["duration_seconds"], 48.0 * 60.0 / 118.0, places=2)
+
+    def test_treat_abc_score_all_four_modes_and_vocal_priority_overlap(self):
+        # 1. Preserve original is byte-for-byte identical.
+        out_orig, _ = treat_abc_score(SAMPLE_SHEETSAGE_ABC, "Preserve original")
+        self.assertEqual(out_orig, SAMPLE_SHEETSAGE_ABC)
+
+        # 2. Vocal to instrumental preserves 100% of vocal notes even when an ins note starts earlier & overlaps!
+        overlap_abc = """\
+X:1
+T:
+M:4/4
+L:1/16
+Q:1/4=120
+V: Vocal clef=treble name="Vocal Melody" snm="Vocal"
+V: Ins clef=treble name="Ins Melody" snm="Inst."
+K:C
+V: Vocal
+"C"z4c4d4z4|
+V: Ins
+E8z4G4|
+"""
+        out_v2i, note_v2i = treat_abc_score(overlap_abc, "Vocal to instrumental")
+        p_v2i = parse_score(out_v2i)
+        self.assertIn("resolved 1 overlapping", note_v2i)
+        self.assertEqual(p_v2i.blocks[0].vocal_bars[0].notes, [])
+        self.assertEqual(p_v2i.blocks[0].vocal_bars[0].chords, [(0, '"C"')])
+        # Vocal notes (c4 at 4, d4 at 8) + non-overlapping ins note (G4 at 12) all kept; overlapping E8 dropped!
+        ins_starts = [(n.start, n.pitch_text) for n in p_v2i.blocks[0].ins_bars[0].notes]
+        self.assertEqual(ins_starts, [(4, "c"), (8, "d"), (12, "G")])
+
+        # 3. Remove vocal melody keeps chords and ins notes.
+        out_rm, _ = treat_abc_score(overlap_abc, "Remove vocal melody")
+        p_rm = parse_score(out_rm)
+        self.assertEqual(p_rm.blocks[0].vocal_bars[0].notes, [])
+        self.assertEqual(len(p_rm.blocks[0].ins_bars[0].notes), 2)
+        self.assertEqual(p_rm.blocks[0].vocal_bars[0].chords, [(0, '"C"')])
+
+        # 4. Chords only removes both vocal and ins notes, and rejects chordless melody-only scores.
+        out_ch, _ = treat_abc_score(overlap_abc, "Chords only")
+        p_ch = parse_score(out_ch)
+        self.assertEqual(p_ch.blocks[0].vocal_bars[0].notes, [])
+        self.assertEqual(p_ch.blocks[0].ins_bars[0].notes, [])
+        self.assertEqual(p_ch.blocks[0].vocal_bars[0].chords, [(0, '"C"')])
+
+        no_chord_abc = overlap_abc.replace('"C"', "")
+        with self.assertRaises(ValueError):
+            treat_abc_score(no_chord_abc, "Chords only")
+        self.assertEqual(len(SCORE_TREATMENT_MODES), 4)
 
 
 if __name__ == "__main__":

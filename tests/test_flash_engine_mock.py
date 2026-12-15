@@ -252,6 +252,7 @@ class TestFlashEngineMock(unittest.TestCase):
         workflow_names = (
             "ACE_Flash_Guided_Studio.json",
             "ACE_Flash_ABC_Cover_Studio.json",
+            "ACE_Flash_Audio_to_ABC.json",
             "ACE_Flash_Token_Replay_Studio.json",
         )
         for name in workflow_names:
@@ -268,7 +269,9 @@ class TestFlashEngineMock(unittest.TestCase):
         expected = {
             "ACEFlashGuidedGenerator",
             "ACEFlashAdvancedOptions",
+            "ACEFlashScoreTreatment",
             "ACEFlashLoadABCFile",
+            "ACEFlashSaveABCFile",
             "ACEFlashCreativeABCArranger",
             "ACEFlashSaveTokenBundle",
             "ACEFlashLoadTokenBundle",
@@ -287,7 +290,9 @@ class TestFlashEngineMock(unittest.TestCase):
             n = 0
             for section in ("required", "optional"):
                 for name, cfg in spec.get(section, {}).items():
-                    if cfg[0] in ("CLIP", "ACE_TOKEN_BUNDLE", "ACE_ADVANCED_OPTIONS"):
+                    if cfg[0] in ("CLIP", "AUDIO", "ACE_TOKEN_BUNDLE", "ACE_ADVANCED_OPTIONS"):
+                        continue
+                    if len(cfg) > 1 and isinstance(cfg[1], dict) and cfg[1].get("forceInput"):
                         continue
                     n += 1
                     if len(cfg) > 1 and isinstance(cfg[1], dict) and cfg[1].get("control_after_generate"):
@@ -298,6 +303,7 @@ class TestFlashEngineMock(unittest.TestCase):
         for wf_name in (
             "ACE_Flash_Guided_Studio.json",
             "ACE_Flash_ABC_Cover_Studio.json",
+            "ACE_Flash_Audio_to_ABC.json",
             "ACE_Flash_Token_Replay_Studio.json",
         ):
             wf = json.loads((wf_dir / wf_name).read_text(encoding="utf-8"))
@@ -309,6 +315,46 @@ class TestFlashEngineMock(unittest.TestCase):
                         count_widgets(ntype),
                         f"Widget count mismatch for {ntype} in {wf_name}",
                     )
+
+    def test_score_treatment_and_save_abc_nodes(self):
+        import tempfile
+        import types
+        import ACEFlashTokenLab as pkg
+
+        sample = (
+            "X:1\nT:\nM:4/4\nL:1/16\nQ:1/4=120\n"
+            'V: Vocal clef=treble name="Vocal Melody" snm="Vocal"\n'
+            'V: Ins clef=treble name="Ins Melody" snm="Inst."\n'
+            "K:C\n"
+            'V: Vocal\n"C"c4d4e4f4|\n'
+            "V: Ins\nZ|\n"
+        )
+        treat_node = pkg.NODE_CLASS_MAPPINGS["ACEFlashScoreTreatment"]()
+        treated, secs, summary = treat_node.treat(sample, "Vocal to instrumental")
+        self.assertAlmostEqual(secs, 2.0, places=2)
+        self.assertIn("120 BPM", summary)
+        self.assertIn("C major", summary)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            fake_fp = types.SimpleNamespace(get_output_directory=lambda: tmp)
+            old_fp = sys.modules.get("folder_paths")
+            sys.modules["folder_paths"] = fake_fp
+            try:
+                save_node = pkg.NODE_CLASS_MAPPINGS["ACEFlashSaveABCFile"]()
+                res1 = save_node.save(treated, "scores/my_song")
+                res2 = save_node.save(treated, "scores/my_song")
+                self.assertEqual(res1["result"][0], "scores/my_song_00001.abc")
+                self.assertEqual(res2["result"][0], "scores/my_song_00002.abc")
+                self.assertTrue((Path(tmp) / "scores" / "my_song_00001.abc").is_file())
+                with self.assertRaises(ValueError):
+                    save_node.save(treated, "../escape")
+                with self.assertRaises(ValueError):
+                    save_node.save("not an abc file", "scores/bad")
+            finally:
+                if old_fp is None:
+                    sys.modules.pop("folder_paths", None)
+                else:
+                    sys.modules["folder_paths"] = old_fp
 
     def test_cuda_device_execution_if_available(self):
         if not torch.cuda.is_available():

@@ -14,8 +14,11 @@ from .abc_arranger import (
     HARMONY_MODES,
     INS_ARRANGEMENT_MODES,
     MELODY_SKELETON_MODES,
+    SCORE_TREATMENT_MODES,
     arrange_abc,
     extract_abc_metadata,
+    strip_melody_keep_chords,
+    treat_abc_score,
 )
 from .flash_engine import encode_dit_conditioning, run_guided_generation_pipeline
 from .sampler_core import (
@@ -906,10 +909,110 @@ class ACEFlashLoadABCFile:
         return text, secs, info
 
 
+class ACEFlashScoreTreatment:
+    """Cleanly convert a transcribed ABC score (keep original, move vocal to instrumental, strip vocals, or chords only)."""
+
+    @classmethod
+    def INPUT_TYPES(cls):
+        return {
+            "required": {
+                "abc": ("STRING", {"forceInput": True}),
+                "score_treatment": (
+                    list(SCORE_TREATMENT_MODES),
+                    {
+                        "default": SCORE_TREATMENT_MODES[0],
+                        "tooltip": "Preserve original, move vocal melody to instrumental, remove vocal melody, or keep chords only.",
+                    },
+                ),
+            }
+        }
+
+    RETURN_TYPES = ("STRING", "FLOAT", "STRING")
+    RETURN_NAMES = ("abc", "score_seconds", "summary")
+    FUNCTION = "treat"
+    CATEGORY = CATEGORY
+
+    def treat(self, abc, score_treatment):
+        treated_abc, note = treat_abc_score(abc, treatment=score_treatment)
+        meta = extract_abc_metadata(treated_abc)
+        secs = float(meta.get("duration_seconds", 0.0))
+        parts = [score_treatment]
+        if "bpm" in meta:
+            parts.append(f"{meta['bpm']} BPM")
+        if "keyscale" in meta:
+            parts.append(str(meta["keyscale"]))
+        if "meter" in meta:
+            parts.append(str(meta["meter"]))
+        if "bars" in meta:
+            parts.append(f"{meta['bars']} bars")
+        if secs > 0:
+            parts.append(f"~{secs:.1f} s")
+        if note:
+            parts.append(note)
+        summary = " | ".join(parts)
+        print("[ACE Score Treatment]", summary)
+        return treated_abc, secs, summary
+
+
+class ACEFlashSaveABCFile:
+    """Save an ABC score to ComfyUI/output/scores/ without overwriting existing files."""
+
+    @classmethod
+    def INPUT_TYPES(cls):
+        return {
+            "required": {
+                "abc": ("STRING", {"forceInput": True}),
+                "filename_prefix": (
+                    "STRING",
+                    {"default": "scores/transcribed_song", "dynamicPrompts": False},
+                ),
+            }
+        }
+
+    RETURN_TYPES = ("STRING",)
+    RETURN_NAMES = ("saved_path",)
+    FUNCTION = "save"
+    OUTPUT_NODE = True
+    CATEGORY = CATEGORY
+
+    def save(self, abc, filename_prefix):
+        import folder_paths
+
+        if not isinstance(abc, str) or not abc.strip() or "\x00" in abc:
+            raise ValueError("Empty or invalid ABC score.")
+        if not re.search(r"^K\s*:", abc, re.MULTILINE):
+            raise ValueError("ABC score is missing its K: (key) header.")
+        prefix = filename_prefix.strip().replace("\\", "/") or "scores/transcribed_song"
+        if prefix.lower().endswith(".abc"):
+            prefix = prefix[:-4]
+        parts = prefix.split("/")
+        if any(not p or p in (".", "..") or re.search(r'[<>:"|?*\x00-\x1f]', p) for p in parts):
+            raise ValueError("Enter a safe relative filename prefix inside ComfyUI/output.")
+        root = Path(folder_paths.get_output_directory()).resolve()
+        folder = root.joinpath(*parts[:-1]).resolve()
+        if not folder.is_relative_to(root):
+            raise ValueError("Score destination must stay inside ComfyUI/output.")
+        folder.mkdir(parents=True, exist_ok=True)
+        counter = 1
+        while True:
+            path = folder / f"{parts[-1]}_{counter:05d}.abc"
+            try:
+                with path.open("xb") as handle:
+                    handle.write(abc.encode("utf-8"))
+                break
+            except FileExistsError:
+                counter += 1
+        rel = path.relative_to(root).as_posix()
+        print(f"[ACE Token Lab] Saved ABC score: {path}")
+        return {"ui": {"text": [abc]}, "result": (rel,)}
+
+
 NODE_CLASS_MAPPINGS = {
     "ACEFlashGuidedGenerator": ACEFlashGuidedGenerator,
     "ACEFlashAdvancedOptions": ACEFlashAdvancedOptions,
+    "ACEFlashScoreTreatment": ACEFlashScoreTreatment,
     "ACEFlashLoadABCFile": ACEFlashLoadABCFile,
+    "ACEFlashSaveABCFile": ACEFlashSaveABCFile,
     "ACEFlashCreativeABCArranger": ACEFlashCreativeABCArranger,
     "ACEFlashSaveTokenBundle": ACEFlashSaveTokenBundle,
     "ACEFlashLoadTokenBundle": ACEFlashLoadTokenBundle,
@@ -921,7 +1024,9 @@ NODE_CLASS_MAPPINGS = {
 NODE_DISPLAY_NAME_MAPPINGS = {
     "ACEFlashGuidedGenerator": "ACE Flash · Guided Music Generator",
     "ACEFlashAdvancedOptions": "ACE Flash · Advanced Options",
+    "ACEFlashScoreTreatment": "ACE Flash · ABC Score Treatment",
     "ACEFlashLoadABCFile": "ACE Flash · Load ABC File",
+    "ACEFlashSaveABCFile": "ACE Flash · Save ABC File",
     "ACEFlashCreativeABCArranger": "ACE Flash · Creative ABC Arranger",
     "ACEFlashSaveTokenBundle": "ACE Flash · Save Token Bundle",
     "ACEFlashLoadTokenBundle": "ACE Flash · Load Token Bundle",

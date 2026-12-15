@@ -463,9 +463,10 @@ def parse_score(abc: str) -> ParsedScore:
                     active_section = sec
             pending_comments.append(raw_line)
             continue
-        if line not in ("V: Vocal", "V: Ins"):
+        v_match = re.fullmatch(r"V:\s*(Vocal|Ins)", line)
+        if not v_match:
             raise ValueError(f"Expected 'V: Vocal' or 'V: Ins', found {line!r}.")
-        voice = line[3:]
+        voice = v_match.group(1)
         v_header = [raw_line]
         music_lines: list[str] = []
         while idx < len(body):
@@ -855,16 +856,25 @@ def _apply_ins_arrangement(score: ParsedScore, ins_mode: str) -> int:
                 continue
 
             if ins_mode == "vocal_to_ins":
-                merged = sorted(vbar.notes + ibar.notes, key=lambda n: (n.start, -n.length))
-                # Keep non-overlapping notes (vocal takes priority on exact collision).
-                clean: list[NoteEvent] = []
-                cursor = 0
-                for n in merged:
-                    if n.start >= cursor:
-                        clean.append(n)
-                        cursor = n.start + n.length
+                # Keep 100% of vocal melody notes; only retain ins notes that do not overlap any vocal note.
+                v_notes = sorted(vbar.notes, key=lambda n: n.start)
+                kept_ins: list[NoteEvent] = []
+                for inote in sorted(ibar.notes, key=lambda n: n.start):
+                    i_end = inote.start + inote.length
+                    overlaps = any(
+                        not (i_end <= vn.start or inote.start >= vn.start + vn.length)
+                        for vn in v_notes
+                    )
+                    if not overlaps:
+                        kept_ins.append(inote)
+                    elif kept_ins and kept_ins[-1].tie:
+                        # Clear tie if its continuation note was skipped due to vocal overlap.
+                        prev = kept_ins[-1]
+                        kept_ins[-1] = NoteEvent(
+                            prev.start, prev.length, prev.midi, prev.pitch_text, prev.accidental, False
+                        )
                 vbar.notes = []
-                ibar.notes = clean
+                ibar.notes = sorted(v_notes + kept_ins, key=lambda n: n.start)
                 modified += 1
                 continue
 
@@ -994,6 +1004,14 @@ def _scale_tempo_in_place(score: ParsedScore, tempo_scale: float) -> Optional[in
     return new_bpm
 
 
+SCORE_TREATMENT_MODES = (
+    "Preserve original",
+    "Vocal to instrumental",
+    "Remove vocal melody",
+    "Chords only",
+)
+
+
 def strip_melody_keep_chords(abc: str, clear_ins: bool = True) -> str:
     """Produce a verified chords-only ACE ABC score (used for harmony-locked melody guidance)."""
     score = parse_score(abc)
@@ -1001,6 +1019,58 @@ def strip_melody_keep_chords(abc: str, clear_ins: bool = True) -> str:
     if clear_ins:
         _apply_ins_arrangement(score, "clear_ins")
     return render_score(score, verify=True)
+
+
+def treat_abc_score(abc: str, treatment: str = "Preserve original") -> tuple[str, str]:
+    """Apply one of the 4 standard Audio-to-ABC score treatments cleanly.
+
+    Returns `(treated_abc, note)` and guarantees exact bar-duration round-trip verification.
+    """
+    if not isinstance(abc, str) or not abc.strip():
+        raise ValueError("Empty ABC score.")
+    if treatment not in SCORE_TREATMENT_MODES:
+        raise ValueError(f"Unknown score_treatment: {treatment!r}")
+
+    clean_in = abc.lstrip("\ufeff")
+    if treatment == "Preserve original":
+        if not re.search(r"^K\s*:", clean_in, re.MULTILINE):
+            raise ValueError("ABC score is missing its K: (key) header.")
+        return clean_in, "Preserved original score"
+
+    score = parse_score(clean_in)
+    total_bars = sum(len(b.vocal_bars) for b in score.blocks)
+
+    if treatment == "Vocal to instrumental":
+        dropped_overlaps = 0
+        for blk in score.blocks:
+            for vbar, ibar in zip(blk.vocal_bars, blk.ins_bars):
+                for inote in ibar.notes:
+                    i_end = inote.start + inote.length
+                    if any(not (i_end <= vn.start or inote.start >= vn.start + vn.length) for vn in vbar.notes):
+                        dropped_overlaps += 1
+        _apply_ins_arrangement(score, "vocal_to_ins")
+        out_abc = render_score(score, verify=True)
+        note = f"Moved vocal melody to instrumental ({total_bars} bars"
+        if dropped_overlaps:
+            note += f", resolved {dropped_overlaps} overlapping ins note(s) with vocal priority"
+        note += ")"
+        return out_abc, note
+
+    if treatment == "Remove vocal melody":
+        orig_notes, _ = _apply_melody_skeleton(score, "chords_only")
+        out_abc = render_score(score, verify=True)
+        return out_abc, f"Removed {orig_notes} vocal note(s), kept chords & instrumental"
+
+    # Chords only
+    chord_count = sum(len(bar.chords) for blk in score.blocks for bar in blk.vocal_bars)
+    if chord_count == 0:
+        raise ValueError(
+            "Chords only requires 'full' transcription mode — no chord symbols were found in this ABC score."
+        )
+    _apply_melody_skeleton(score, "chords_only")
+    _apply_ins_arrangement(score, "clear_ins")
+    out_abc = render_score(score, verify=True)
+    return out_abc, f"Chords only ({chord_count} chord symbol(s) kept across {total_bars} bars)"
 
 
 def extract_abc_metadata(abc: str) -> dict[str, object]:

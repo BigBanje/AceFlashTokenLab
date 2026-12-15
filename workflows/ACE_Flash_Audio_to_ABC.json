@@ -1,0 +1,123 @@
+{
+  "last_node_id": 6,
+  "last_link_id": 4,
+  "nodes": [
+    {
+      "id": 1,
+      "type": "LoadAudio",
+      "pos": [45, 85],
+      "size": [340, 205],
+      "flags": {},
+      "order": 0,
+      "mode": 0,
+      "properties": {"Node name for S&R": "LoadAudio"},
+      "inputs": [],
+      "outputs": [
+        {"name": "AUDIO", "type": "AUDIO", "slot_index": 0, "links": [1]}
+      ],
+      "title": "1 · Upload your song",
+      "widgets_values": ["", null]
+    },
+    {
+      "id": 2,
+      "type": "AudioEncoderLoader",
+      "pos": [45, 345],
+      "size": [340, 100],
+      "flags": {},
+      "order": 1,
+      "mode": 0,
+      "properties": {"Node name for S&R": "AudioEncoderLoader"},
+      "inputs": [],
+      "outputs": [
+        {"name": "AUDIO_ENCODER", "type": "AUDIO_ENCODER", "slot_index": 0, "links": [2]}
+      ],
+      "title": "SheetSage2 model",
+      "widgets_values": ["sheetsage2_bf16.safetensors"]
+    },
+    {
+      "id": 3,
+      "type": "SheetSage2AudioToABC",
+      "pos": [455, 145],
+      "size": [330, 135],
+      "flags": {},
+      "order": 2,
+      "mode": 0,
+      "properties": {"Node name for S&R": "SheetSage2AudioToABC"},
+      "inputs": [
+        {"name": "audio_encoder", "type": "AUDIO_ENCODER", "link": 2},
+        {"name": "audio", "type": "AUDIO", "link": 1}
+      ],
+      "outputs": [
+        {"name": "abc", "shape": 6, "type": "STRING", "slot_index": 0, "links": [3]}
+      ],
+      "title": "2 · Transcribe to ABC",
+      "widgets_values": ["full"]
+    },
+    {
+      "id": 4,
+      "type": "ACEFlashScoreTreatment",
+      "pos": [855, 145],
+      "size": [360, 140],
+      "flags": {},
+      "order": 3,
+      "mode": 0,
+      "properties": {"Node name for S&R": "ACEFlashScoreTreatment"},
+      "inputs": [
+        {"name": "abc", "type": "STRING", "link": 3}
+      ],
+      "outputs": [
+        {"name": "abc", "type": "STRING", "slot_index": 0, "links": [4]},
+        {"name": "score_seconds", "type": "FLOAT", "slot_index": 1, "links": []},
+        {"name": "summary", "type": "STRING", "slot_index": 2, "links": []}
+      ],
+      "title": "3 · Score Treatment",
+      "widgets_values": ["Preserve original"]
+    },
+    {
+      "id": 5,
+      "type": "ACEFlashSaveABCFile",
+      "pos": [1275, 145],
+      "size": [350, 120],
+      "flags": {},
+      "order": 4,
+      "mode": 0,
+      "properties": {"Node name for S&R": "ACEFlashSaveABCFile"},
+      "inputs": [
+        {"name": "abc", "type": "STRING", "link": 4}
+      ],
+      "outputs": [
+        {"name": "saved_path", "type": "STRING", "slot_index": 0, "links": []}
+      ],
+      "title": "4 · Save ABC score",
+      "widgets_values": ["scores/transcribed_song"]
+    },
+    {
+      "id": 6,
+      "type": "MarkdownNote",
+      "pos": [455, 345],
+      "size": [1170, 250],
+      "flags": {},
+      "order": 5,
+      "mode": 0,
+      "properties": {"Node name for S&R": "MarkdownNote"},
+      "inputs": [],
+      "outputs": [],
+      "title": "Audio → ABC | Instructions",
+      "widgets_values": [
+        "## Audio to ABC Converter\n1. **Upload your song** in `LoadAudio` and make sure `sheetsage2_bf16.safetensors` is in `ComfyUI/models/audio_encoders/`.\n2. Keep **Transcribe to ABC** on `full` for melody + chords (recommended), or `melody` to omit chords.\n3. Choose **Score Treatment**:\n   - **Preserve original** — keeps the full transcription untouched.\n   - **Vocal to instrumental** — moves the vocal melody into the instrumental voice (great for instrumental covers; overlapping notes resolve automatically with vocal priority).\n   - **Remove vocal melody** — strips vocal notes while keeping chords and accompaniment.\n   - **Chords only** — keeps just the chord progression (requires `full` transcription mode).\n4. Set a `filename_prefix` and click **Queue**. Files save to `ComfyUI/output/scores/` without overwriting earlier exports.\n\n**Tip:** Changing **Score Treatment** or `filename_prefix` after transcribing re-exports instantly without re-running SheetSage2. Upload the saved `.abc` right into **`ACE_Flash_ABC_Cover_Studio.json`** (BPM, key, time signature, and duration import automatically). No ACE checkpoint is needed here."
+      ],
+      "color": "#432",
+      "bgcolor": "#653"
+    }
+  ],
+  "links": [
+    [1, 1, 0, 3, 1, "AUDIO"],
+    [2, 2, 0, 3, 0, "AUDIO_ENCODER"],
+    [3, 3, 0, 4, 0, "STRING"],
+    [4, 4, 0, 5, 0, "STRING"]
+  ],
+  "groups": [],
+  "config": {},
+  "extra": {},
+  "version": 0.4
+}

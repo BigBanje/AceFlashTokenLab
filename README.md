@@ -9,6 +9,7 @@ A ComfyUI custom node pack that gives you **more musical control, cleaner audio,
 - **Cleaner vocals & quieter backgrounds (`sampler_preset`):** Sharper voices with less muffle and static (experimental, see readme for details)
 - **Turn ABC scores into flexible inspiration (`score_adherence`):** Adjust how much your .abc influences the generated song.
 - **Upgrade simple ABC scores (`Creative ABC Arranger`):** Add richer chords (slash bass, jazz extensions, turnarounds), simplify busy melodies, add instrumental counterlines, or transpose keys in one click. (experimental)
+- **Audio to ABC converter (`Audio to ABC`):** Transcribe any audio track into an `.abc` score with SheetSage2, then export it as original, vocal-to-instrumental, vocals removed, or chords only—re-exporting different treatments instantly without re-transcribing.
 - **Save & re-mix your favorite takes (`Token Replay Studio`):** Save the exact musical performance of a take you love, then re-render it with different recording/mix descriptions or seeds in seconds—without losing the melody or phrasing.
 
 ---
@@ -33,15 +34,17 @@ Download `ACEFlashTokenLab_v1.0.zip` from **Releases**, extract the `ACEFlashTok
 
 ---
 
-## Getting Started (3 Workflows)
+## Getting Started (4 Workflows)
 
 Drag any workflow from the `workflows/` folder straight into ComfyUI:
 
 1. **`ACE_Flash_Guided_Studio.json`** *(Start here)*  
    Ready to run out of the box. Type your `caption` and `lyrics`, click **Queue**, and listen.
 2. **`ACE_Flash_ABC_Cover_Studio.json`**  
-   Paste an ABC score (for example from SheetSage2 or ACE), optionally enrich its chords or simplify its melody, and dial how closely ACE follows it.
-3. **`ACE_Flash_Token_Replay_Studio.json`**  
+   Upload any `.abc` score (automatically imports BPM, key, time signature, and optional full-song duration when `duration = 0`), optionally enrich its chords or simplify its melody, and dial how closely ACE follows it.
+3. **`ACE_Flash_Audio_to_ABC.json`**  
+   Transcribe any audio file into an ACE-compatible `.abc` score using SheetSage2 (`sheetsage2_bf16.safetensors` in `ComfyUI/models/audio_encoders/`), choose a score treatment, and save it straight to `ComfyUI/output/scores/`.
+4. **`ACE_Flash_Token_Replay_Studio.json`**  
    Load any saved `.acetok.json` take from `ComfyUI/output/ace_tokens/` and re-render that exact performance with a different recording/mix prompt or KSampler seed.
 
 ---
