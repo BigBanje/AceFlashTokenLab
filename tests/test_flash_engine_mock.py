@@ -277,6 +277,7 @@ class TestFlashEngineMock(unittest.TestCase):
             "ACEFlashSaveTokenBundle",
             "ACEFlashLoadTokenBundle",
             "ACEFlashReconditionTokens",
+            "ACEFlashHissyfilter",
             "ACEFlashGuidedTokenGenerator",
         }
         self.assertEqual(set(pkg.NODE_CLASS_MAPPINGS.keys()), expected)
@@ -453,6 +454,19 @@ class TestFlashEngineMock(unittest.TestCase):
         self.assertEqual(meta_no_abc["language"], "es")
         self.assertIn("bpm: 96", clip.cond_stage_model.abc_called_with_plan)
         self.assertIn('keyscale: "D minor"', clip.cond_stage_model.abc_called_with_plan)
+
+    def test_hissyfilter_node_bypass_and_active_pass(self):
+        import ACEFlashTokenLab as pkg
+
+        hf = pkg.NODE_CLASS_MAPPINGS["ACEFlashHissyfilter"]()
+        audio = {"waveform": torch.randn(1, 2, 48000), "sample_rate": 48000}
+        # strength=0.0 bypasses immediately without touching waveform.
+        bypassed = hf.filter_audio(audio, strength=0.0, chunk_seconds=10.0)[0]
+        self.assertIs(bypassed, audio)
+        # strength=1.0 runs cleanly (either applying local weights or gracefully passing through).
+        out = hf.filter_audio(audio, strength=1.0, chunk_seconds=10.0)[0]
+        self.assertEqual(tuple(out["waveform"].shape), (1, 2, 48000))
+        self.assertEqual(out["sample_rate"], 48000)
 
     def test_score_treatment_and_save_abc_nodes(self):
         import tempfile

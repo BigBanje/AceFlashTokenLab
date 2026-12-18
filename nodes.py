@@ -1206,6 +1206,128 @@ def _register_abc_http_routes() -> None:
 _register_abc_http_routes()
 
 
+class ACEFlashHissyfilter:
+    """Optional post-filter for 48 kHz ACE Music V1 Flash decoded audio (mcnameface/Hissyfilter)."""
+
+    @classmethod
+    def _find_weights(cls) -> Path | None:
+        candidates: list[Path] = []
+        try:
+            import folder_paths
+
+            models_dir = Path(folder_paths.models_dir)
+            candidates.extend(
+                [
+                    models_dir / "audio_encoders" / "hissyfilter.safetensors",
+                    models_dir / "hissyfilter" / "hissyfilter.safetensors",
+                    models_dir / "hissyfilter.safetensors",
+                ]
+            )
+        except Exception:
+            pass
+        pkg_dir = Path(__file__).resolve().parent
+        candidates.extend(
+            [
+                pkg_dir / "weights" / "hissyfilter.safetensors",
+                pkg_dir / "hissyfilter.safetensors",
+                pkg_dir.parent / "external_tests" / "hissyfilter" / "hissyfilter.safetensors",
+            ]
+        )
+        for p in candidates:
+            if p.is_file():
+                return p
+        return None
+
+    @classmethod
+    def INPUT_TYPES(cls):
+        return {
+            "required": {
+                "audio": ("AUDIO",),
+                "strength": (
+                    "FLOAT",
+                    {
+                        "default": 1.0,
+                        "min": 0.0,
+                        "max": 2.5,
+                        "step": 0.05,
+                        "tooltip": "0.0 = off (bypass), 1.0 = standard ACE Flash de-hissing (recommended), 1.5 = stronger cleanup.",
+                    },
+                ),
+                "chunk_seconds": (
+                    "FLOAT",
+                    {
+                        "default": 30.0,
+                        "min": 3.0,
+                        "max": 60.0,
+                        "step": 1.0,
+                        "tooltip": "Processing chunk length in seconds (lower uses less VRAM; audio output is identical).",
+                    },
+                ),
+            }
+        }
+
+    RETURN_TYPES = ("AUDIO",)
+    RETURN_NAMES = ("audio",)
+    FUNCTION = "filter_audio"
+    CATEGORY = CATEGORY
+
+    def filter_audio(self, audio, strength: float = 1.0, chunk_seconds: float = 30.0):
+        import torch
+        import torch.nn.functional as F
+        from .hissyfilter_model import SR, load_hissyfilter
+
+        if float(strength) <= 0.0:
+            return (audio,)
+
+        weights = self._find_weights()
+        if weights is None:
+            print(
+                "[ACE Token Lab] Hissyfilter weights not found — passing audio through untouched. "
+                "To enable de-hissing, download hissyfilter.safetensors from "
+                "https://huggingface.co/mcnameface/ACE-Music-v1-Flash-hissyfilter "
+                "and place it in ComfyUI/models/audio_encoders/."
+            )
+            return (audio,)
+
+        sr = int(audio["sample_rate"])
+        w = audio["waveform"].detach().float().cpu()
+        if w.ndim == 3:
+            w = w[0]
+        elif w.ndim == 1:
+            w = w.unsqueeze(0)
+        if w.shape[0] == 1:
+            w = w.repeat(2, 1)
+        elif w.shape[0] > 2:
+            w = w[:2]
+        if sr != SR:
+            new_len = max(1, int(round(w.shape[-1] * (SR / float(sr)))))
+            w = F.interpolate(w.unsqueeze(0), size=new_len, mode="linear", align_corners=False)[0]
+        w = w.contiguous()
+
+        try:
+            import comfy.model_management as mm
+
+            device = mm.get_torch_device()
+        except Exception:
+            mm = None
+            device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+
+        net = load_hissyfilter(str(weights), str(device))
+        try:
+            with torch.inference_mode():
+                out = net.apply(w.to(device), strength=float(strength), chunk_s=float(chunk_seconds))
+                out = out.detach().float().cpu().unsqueeze(0)
+        finally:
+            del net
+            if mm is not None:
+                mm.soft_empty_cache()
+            elif torch.cuda.is_available():
+                torch.cuda.empty_cache()
+
+        print(f"[ACE Token Lab] Applied Hissyfilter (strength={float(strength):.2f}, weights={weights.name})")
+        return ({"waveform": out, "sample_rate": SR},)
+
+
 NODE_CLASS_MAPPINGS = {
     "ACEFlashGuidedGenerator": ACEFlashGuidedGenerator,
     "ACEFlashAdvancedOptions": ACEFlashAdvancedOptions,
@@ -1216,6 +1338,7 @@ NODE_CLASS_MAPPINGS = {
     "ACEFlashSaveTokenBundle": ACEFlashSaveTokenBundle,
     "ACEFlashLoadTokenBundle": ACEFlashLoadTokenBundle,
     "ACEFlashReconditionTokens": ACEFlashReconditionTokens,
+    "ACEFlashHissyfilter": ACEFlashHissyfilter,
     # Backward compatibility for earlier v1 test workflow:
     "ACEFlashGuidedTokenGenerator": ACEFlashGuidedTokenGenerator,
 }
@@ -1230,5 +1353,6 @@ NODE_DISPLAY_NAME_MAPPINGS = {
     "ACEFlashSaveTokenBundle": "ACE Flash · Save Token Bundle",
     "ACEFlashLoadTokenBundle": "ACE Flash · Load Token Bundle",
     "ACEFlashReconditionTokens": "ACE Flash · Recondition Frozen Tokens (DiT)",
+    "ACEFlashHissyfilter": "ACE Flash · Hissyfilter (Post-Filter)",
     "ACEFlashGuidedTokenGenerator": "ACE Flash · Guided Generator (Legacy Full)",
 }

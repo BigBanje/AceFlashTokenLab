@@ -1,6 +1,6 @@
 {
-  "last_node_id": 8,
-  "last_link_id": 10,
+  "last_node_id": 9,
+  "last_link_id": 11,
   "nodes": [
     {
       "id": 1,
@@ -118,15 +118,32 @@
       "properties": {"Node name for S&R": "VAEDecodeAudio"}
     },
     {
-      "id": 7,
-      "type": "SaveAudio",
-      "pos": [1880, 100],
-      "size": [315, 112],
+      "id": 9,
+      "type": "ACEFlashHissyfilter",
+      "pos": [1875, 100],
+      "size": [280, 110],
       "flags": {},
       "order": 6,
       "mode": 0,
       "inputs": [
         {"name": "audio", "type": "AUDIO", "link": 10}
+      ],
+      "outputs": [
+        {"name": "audio", "type": "AUDIO", "links": [11], "slot_index": 0}
+      ],
+      "properties": {"Node name for S&R": "ACEFlashHissyfilter"},
+      "widgets_values": [1.0, 30.0]
+    },
+    {
+      "id": 7,
+      "type": "SaveAudio",
+      "pos": [2200, 100],
+      "size": [315, 112],
+      "flags": {},
+      "order": 7,
+      "mode": 0,
+      "inputs": [
+        {"name": "audio", "type": "AUDIO", "link": 11}
       ],
       "properties": {"Node name for S&R": "SaveAudio"},
       "widgets_values": ["audio/ace_token_replay"]
@@ -157,7 +174,8 @@
     [7, 3, 2, 4, 0, "FLOAT"],
     [8, 4, 0, 5, 3, "LATENT"],
     [9, 5, 0, 6, 0, "LATENT"],
-    [10, 6, 0, 7, 0, "AUDIO"]
+    [10, 6, 0, 9, 0, "AUDIO"],
+    [11, 9, 0, 7, 0, "AUDIO"]
   ],
   "groups": [],
   "config": {},
