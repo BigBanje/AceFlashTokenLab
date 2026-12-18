@@ -6,7 +6,7 @@ A ComfyUI custom node pack that gives you **more musical control, cleaner audio,
 
 ### The tools:
 - **Stronger style & vocal control (`style_strength` + `negative_caption`):** Push ACE harder toward the exact genre, voice, instruments, and production you describe. Optional "negative prompting" from traits you don't want (experimental).
-- **Cleaner vocals & quieter backgrounds (`sampler_preset` + optional `Hissyfilter`):** Sharper voices with less muffle and static, plus optional 48 kHz post-filtering via [`mcnameface/ACE-Music-v1-Flash-hissyfilter`](https://huggingface.co/mcnameface/ACE-Music-v1-Flash-hissyfilter) (place `hissyfilter.safetensors` in `ComfyUI/models/audio_encoders/` to enable; safely bypassed if not downloaded).
+- **Cleaner vocals & quieter backgrounds (`sampler_preset` + `Hissyfilter`):** Sharper voices with less muffle and static, plus 48 kHz post-filtering via [`mcnameface/ACE-Music-v1-Flash-hissyfilter`](https://huggingface.co/mcnameface/ACE-Music-v1-Flash-hissyfilter) (place `hissyfilter.safetensors` in `ComfyUI/models/audio_encoders/` to enable; safely bypassed if not downloaded).
 - **Turn ABC scores into flexible inspiration (`score_adherence`):** Adjust how much your .abc influences the generated song.
 - **Upgrade simple ABC scores (`Creative ABC Arranger`):** Add richer chords (slash bass, jazz extensions, turnarounds), simplify busy melodies, add instrumental counterlines, or transpose keys in one click. (experimental)
 - **Audio to ABC converter (`Audio to ABC`):** Transcribe any audio track into an `.abc` score with SheetSage2, then export it as original, vocal-to-instrumental, vocals removed, or chords only—re-exporting different treatments instantly without re-transcribing.
