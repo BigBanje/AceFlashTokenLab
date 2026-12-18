@@ -251,10 +251,10 @@ class TestFlashEngineMock(unittest.TestCase):
     def test_shipped_workflows_are_valid_json_and_links_resolve(self):
         wf_dir = Path(__file__).resolve().parents[1] / "workflows"
         workflow_names = (
-            "ACE_Flash_Guided_Studio.json",
-            "ACE_Flash_ABC_Cover_Studio.json",
-            "ACE_Flash_Audio_to_ABC.json",
-            "ACE_Flash_Token_Replay_Studio.json",
+            "1 - Music Generator.json",
+            "2 - ABC Cover & Arranger.json",
+            "3 - Audio to ABC.json",
+            "4 - Token Remix.json",
         )
         for name in workflow_names:
             data = json.loads((wf_dir / name).read_text(encoding="utf-8"))
@@ -327,10 +327,10 @@ class TestFlashEngineMock(unittest.TestCase):
                         idx += 1
 
         for wf_name in (
-            "ACE_Flash_Guided_Studio.json",
-            "ACE_Flash_ABC_Cover_Studio.json",
-            "ACE_Flash_Audio_to_ABC.json",
-            "ACE_Flash_Token_Replay_Studio.json",
+            "1 - Music Generator.json",
+            "2 - ABC Cover & Arranger.json",
+            "3 - Audio to ABC.json",
+            "4 - Token Remix.json",
         ):
             wf = json.loads((wf_dir / wf_name).read_text(encoding="utf-8"))
             for node in wf["nodes"]:

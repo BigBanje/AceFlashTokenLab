@@ -38,13 +38,13 @@ Download `ACEFlashTokenLab_v1.0.zip` from **Releases**, extract the `ACEFlashTok
 
 Drag any workflow from the `workflows/` folder straight into ComfyUI:
 
-1. **`ACE_Flash_Guided_Studio.json`** *(Start here)*  
+1. **`1 - Music Generator.json`** *(Start here)*  
    Ready to run out of the box. Type your `caption` and `lyrics`, click **Queue**, and listen.
-2. **`ACE_Flash_ABC_Cover_Studio.json`**  
+2. **`2 - ABC Cover & Arranger.json`**  
    Upload any `.abc` score (automatically imports BPM, key, time signature, and optional full-song duration when `duration = 0`), optionally enrich its chords or simplify its melody, and dial how closely ACE follows it.
-3. **`ACE_Flash_Audio_to_ABC.json`**  
+3. **`3 - Audio to ABC.json`**  
    Transcribe any audio file into an ACE-compatible `.abc` score using SheetSage2 (`sheetsage2_bf16.safetensors` in `ComfyUI/models/audio_encoders/`), choose a score treatment, and save it straight to `ComfyUI/output/scores/`.
-4. **`ACE_Flash_Token_Replay_Studio.json`**  
+4. **`4 - Token Remix.json`**  
    Load any saved `.acetok.json` take from `ComfyUI/output/ace_tokens/` and re-render that exact performance with a different recording/mix prompt or KSampler seed.
 
 ---
