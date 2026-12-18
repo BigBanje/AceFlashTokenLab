@@ -77,5 +77,7 @@ Want deeper knobs (time-varying caption crossfades, continuing a song from a spe
 
 ---
 
-## License
-MIT License — free to use, modify, and share.
+## Credits & License
+- **ACE Flash Token Lab:** MIT License — free to use, modify, and share.
+- **Hissyfilter (`hissyfilter_model.py`):** Adapted from [`mcnameface/ACE-Music-v1-Flash-hissyfilter`](https://huggingface.co/mcnameface/ACE-Music-v1-Flash-hissyfilter) under the **Apache License 2.0**. The optional `hissyfilter.safetensors` weights are not bundled in this repository and are governed by the ACE Music v1 Flash Community License Agreement.
+- **ACE Music V1 Flash:** Built for [ACE Music](https://acemusic.ai) (ACE Music v1 Flash Community License Agreement, Copyright © 2026 TimeDomain, Inc.).
