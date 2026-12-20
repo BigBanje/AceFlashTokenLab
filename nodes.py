@@ -17,7 +17,6 @@ from .abc_arranger import (
     SCORE_TREATMENT_MODES,
     arrange_abc,
     extract_abc_metadata,
-    strip_melody_keep_chords,
     treat_abc_score,
 )
 from .flash_engine import encode_dit_conditioning, run_guided_generation_pipeline
@@ -1300,8 +1299,17 @@ class ACEFlashHissyfilter:
         elif w.shape[0] > 2:
             w = w[:2]
         if sr != SR:
-            new_len = max(1, int(round(w.shape[-1] * (SR / float(sr)))))
-            w = F.interpolate(w.unsqueeze(0), size=new_len, mode="linear", align_corners=False)[0]
+            try:
+                from math import gcd
+                import numpy as np
+                from scipy.signal import resample_poly
+
+                g = gcd(sr, SR)
+                arr = resample_poly(w.numpy(), SR // g, sr // g, axis=-1).astype(np.float32)
+                w = torch.from_numpy(arr)
+            except Exception:
+                new_len = max(1, int(round(w.shape[-1] * (SR / float(sr)))))
+                w = F.interpolate(w.unsqueeze(0), size=new_len, mode="linear", align_corners=False)[0]
         w = w.contiguous()
 
         try:

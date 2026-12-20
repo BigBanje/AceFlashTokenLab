@@ -1252,8 +1252,18 @@ def arrange_abc(
 ) -> tuple[str, str]:
     """Apply musically informed transformations and return `(arranged_abc, report)`.
 
-    Fails closed on unsupported ABC syntax and verifies exact measure durations on exit.
+    Passes ABC through untouched when all transforms are no-ops; otherwise fails closed on
+    unsupported ABC syntax and verifies exact measure durations on exit.
     """
+    if (
+        harmony_mode == "preserve"
+        and melody_skeleton == "full"
+        and ins_arrangement == "preserve"
+        and int(transpose_semitones) == 0
+        and abs(float(tempo_scale) - 1.0) < 1e-4
+    ):
+        return abc, "Preserved original ABC untouched (all arranger settings at default)."
+
     score = parse_score(abc)
     total_bars = sum(len(b.vocal_bars) for b in score.blocks)
 

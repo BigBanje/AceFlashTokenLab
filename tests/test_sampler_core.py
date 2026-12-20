@@ -227,6 +227,35 @@ class TestSamplerCore(unittest.TestCase):
         self.assertGreater(summary["mean_score_pmi"], 3.0)
         self.assertGreater(summary["mean_style_pmi"], 3.0)
 
+    def test_native_exp_with_zero_delta_guidance_matches_raw_native_exp(self):
+        # Regression: log_softmax shifts all logits <= 0, which previously distorted native_exp
+        # whenever style_strength > 0. Restoring native_logit_offset must give identical draws.
+        v = 256
+        raw = torch.zeros(v, dtype=torch.float32)
+        raw[10] = 12.0
+        raw[11] = 11.5
+        raw[12] = 5.0
+
+        cfg_raw = MusicalSamplerConfig(repetition_mode="native_exp", repetition_penalty=1.2, temperature=0.8)
+        cfg_guided = MusicalSamplerConfig(
+            repetition_mode="native_exp", repetition_penalty=1.2, temperature=0.8, style_guidance_scale=1.2
+        )
+        t_raw = RepetitionTracker(v, window=50)
+        t_guided = RepetitionTracker(v, window=50)
+        for _ in range(5):
+            t_raw.update(10)
+            t_guided.update(10)
+
+        c_raw, m_raw = combine_guided_logits(raw, cfg=cfg_raw, step=0, total_steps=100)
+        c_guided, m_guided = combine_guided_logits(raw, style_neg_logits=raw, cfg=cfg_guided, step=0, total_steps=100)
+
+        # Restored logits for native_exp must match raw logits bit-for-bit (within float32 tolerance).
+        restored = c_guided + m_guided["native_logit_offset"]
+        self.assertTrue(torch.allclose(restored, c_raw, atol=1e-4))
+        p_raw = t_raw.apply(c_raw, cfg_raw, raw_top1_prob=0.6)
+        p_guided = t_guided.apply(restored, cfg_guided, raw_top1_prob=0.6)
+        self.assertTrue(torch.allclose(p_raw, p_guided, atol=1e-4))
+
 
 if __name__ == "__main__":
     unittest.main()

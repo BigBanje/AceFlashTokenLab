@@ -327,6 +327,7 @@ def combine_guided_logits(
         "score_alpha": float(cfg.score_guidance_scale),
         "style_gamma": 0.0,
         "timeline_alpha": 0.0,
+        "native_logit_offset": 0.0,
     }
 
     # Fast path: no auxiliary streams active -> preserve raw primary logits untouched
@@ -390,6 +391,9 @@ def combine_guided_logits(
     if cfg.anchor_stops_to_primary:
         combined[:NUM_STOPS] = primary_logp[:NUM_STOPS]
 
+    # Record primary stream's logsumexp so non-shift-invariant penalties (native_exp) can operate
+    # in raw-logit scale instead of all-negative log_softmax space (exact no-op for softmax/additive).
+    metrics["native_logit_offset"] = float(torch.logsumexp(primary_f32, dim=-1).item())
     return combined, metrics
 
 
@@ -403,12 +407,16 @@ def sample_next_music_token(
     raw_top1_prob: float,
     step: int,
     fps: int = FRAMES_PER_SECOND,
+    native_logit_offset: float = 0.0,
 ) -> tuple[int, float, float]:
     """Apply repetition control, temperature, min-p, top-k, top-p and draw one reduced-vocab token.
 
     Returns `(reduced_token_id, effective_temp, chosen_prob_post_filter)`.
     """
-    adj = tracker.apply(logits.float(), cfg, raw_top1_prob=raw_top1_prob)
+    base_logits = logits.float()
+    if cfg.repetition_mode == "native_exp" and native_logit_offset != 0.0:
+        base_logits = base_logits + float(native_logit_offset)
+    adj = tracker.apply(base_logits, cfg, raw_top1_prob=raw_top1_prob)
 
     if cfg.min_seconds_before_stop > 0.0 and (step / float(max(1, fps))) < cfg.min_seconds_before_stop:
         adj = adj.clone()

@@ -88,7 +88,10 @@ class TestABCArranger(unittest.TestCase):
         for abc in (SAMPLE_SHEETSAGE_ABC, SAMPLE_ACE_NATIVE_ABC):
             for mode in HARMONY_MODES:
                 out, report = arrange_abc(abc, harmony_mode=mode)
-                self.assertIn("round-trip verified", report)
+                if mode == "preserve":
+                    self.assertEqual(out, abc)
+                else:
+                    self.assertIn("round-trip verified", report)
                 parse_score(out)
 
     def test_all_skeleton_modes_preserve_chords_and_reduce_notes(self):
@@ -126,7 +129,10 @@ class TestABCArranger(unittest.TestCase):
                 self.assertEqual(ins_notes, 0)
             elif mode in ("guide_tone_countermelody", "arpeggiated_ostinato", "vocal_to_ins"):
                 self.assertGreater(ins_notes, 0)
-            self.assertIn("round-trip verified", report)
+            if mode == "preserve":
+                self.assertEqual(out, SAMPLE_SHEETSAGE_ABC)
+            else:
+                self.assertIn("round-trip verified", report)
 
     def test_transpose_round_trip_preserves_exact_midi_and_chord_roots(self):
         up, _ = arrange_abc(SAMPLE_SHEETSAGE_ABC, transpose_semitones=5)
@@ -239,6 +245,10 @@ G2 | "G"B2 c/2d/2 e2 d2 | Z4 | "D7"A4 F4 | "G"G6 |]
         # 1 (pickup) + 1 + 4 (Z4) + 1 + 1 = 8 bars of 4/4 at 120 BPM = 32 quarter notes = 16.0 s
         self.assertEqual(m["bars"], 8)
         self.assertAlmostEqual(m["duration_seconds"], 16.0, places=2)
+
+        # Default no-op arrange_abc must pass non-strict ABC through untouched without crashing.
+        passed, _ = arrange_abc(quirky_abc)
+        self.assertEqual(passed, quirky_abc)
 
 
 if __name__ == "__main__":

@@ -7,7 +7,6 @@ runtime/VRAM metrics, and per-frame telemetry.
 
 from __future__ import annotations
 
-from dataclasses import asdict
 from datetime import datetime, timezone
 import hashlib
 import json

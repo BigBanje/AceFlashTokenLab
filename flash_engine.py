@@ -22,7 +22,6 @@ from typing import Any, Optional
 
 import torch
 import torch.nn.functional as F
-import yaml
 
 from .abc_arranger import extract_abc_metadata, strip_melody_keep_chords
 from .sampler_core import (
@@ -576,8 +575,8 @@ def generate_guided_music_codes(
                 style_stream.release()
                 style_stream = None
 
-            def run_stream(s: _LMStream) -> torch.Tensor:
-                if i == 0:
+            def run_stream(s: _LMStream, step_idx: int = i) -> torch.Tensor:
+                if step_idx == 0:
                     h = s.step_prefill(lm, layers, rotary)
                 else:
                     ctx = prefetch_mod.malloc_graph_scope(device) if use_graph_scope else nullcontext()
@@ -610,6 +609,7 @@ def generate_guided_music_codes(
                 raw_top1_prob=step_metrics["raw_top1_prob"],
                 step=global_step,
                 fps=FRAMES_PER_SECOND,
+                native_logit_offset=step_metrics.get("native_logit_offset", 0.0),
             )
 
             if bar is not None:

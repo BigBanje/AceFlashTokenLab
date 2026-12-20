@@ -52,7 +52,7 @@
       "properties": {"Node name for S&R": "ACEFlashCreativeABCArranger"},
       "widgets_values": [
         "",
-        "slash_bass_voice_leading",
+        "preserve",
         "full",
         "preserve",
         0,
@@ -91,7 +91,7 @@
         42,
         "fixed",
         1.2,
-        0.65,
+        1.0,
         "Melody only (lock chords)",
         "Clean & Expressive (Recommended)",
         true,
