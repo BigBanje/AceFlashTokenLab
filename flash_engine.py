@@ -23,7 +23,7 @@ from typing import Any, Optional
 import torch
 import torch.nn.functional as F
 
-from .abc_arranger import extract_abc_metadata, strip_melody_keep_chords
+from .abc_tools import extract_abc_metadata, strip_melody_keep_chords
 from .sampler_core import (
     FRAMES_PER_SECOND,
     NUM_STOPS,

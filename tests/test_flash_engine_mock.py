@@ -252,17 +252,23 @@ class TestFlashEngineMock(unittest.TestCase):
         wf_dir = Path(__file__).resolve().parents[1] / "workflows"
         workflow_names = (
             "1 - Music Generator.json",
-            "2 - ABC Cover & Arranger.json",
-            "3 - Audio to ABC.json",
-            "4 - Token Remix.json",
+            "2 - Audio to ABC.json",
+            "3 - Token Remix.json",
         )
         for name in workflow_names:
             data = json.loads((wf_dir / name).read_text(encoding="utf-8"))
-            node_ids = {n["id"] for n in data["nodes"]}
+            node_map = {n["id"]: n for n in data["nodes"]}
             for link in data["links"]:
-                _, src_id, _, dst_id, _, _ = link
-                self.assertIn(src_id, node_ids, f"Broken src link in {name}")
-                self.assertIn(dst_id, node_ids, f"Broken dst link in {name}")
+                link_id, src_id, src_slot, dst_id, dst_slot, link_type = link
+                self.assertIn(src_id, node_map, f"Broken src link {link_id} in {name}")
+                self.assertIn(dst_id, node_map, f"Broken dst link {link_id} in {name}")
+                self.assertLess(src_slot, len(node_map[src_id].get("outputs", [])), f"Bad src_slot in {name}")
+                self.assertLess(dst_slot, len(node_map[dst_id].get("inputs", [])), f"Bad dst_slot in {name}")
+                self.assertEqual(
+                    node_map[dst_id]["inputs"][dst_slot]["type"],
+                    link_type,
+                    f"Link type mismatch on link {link_id} in {name}",
+                )
 
     def test_comfyui_node_package_exports_and_widget_counts(self):
         import ACEFlashTokenLab as pkg
@@ -270,15 +276,13 @@ class TestFlashEngineMock(unittest.TestCase):
         expected = {
             "ACEFlashGuidedGenerator",
             "ACEFlashAdvancedOptions",
-            "ACEFlashScoreTreatment",
             "ACEFlashLoadABCFile",
+            "ACEFlashABCTools",
             "ACEFlashSaveABCFile",
-            "ACEFlashCreativeABCArranger",
             "ACEFlashSaveTokenBundle",
             "ACEFlashLoadTokenBundle",
             "ACEFlashReconditionTokens",
             "ACEFlashHissyfilter",
-            "ACEFlashGuidedTokenGenerator",
         }
         self.assertEqual(set(pkg.NODE_CLASS_MAPPINGS.keys()), expected)
         self.assertEqual(set(pkg.NODE_DISPLAY_NAME_MAPPINGS.keys()), expected)
@@ -302,6 +306,7 @@ class TestFlashEngineMock(unittest.TestCase):
             return n
 
         wf_dir = Path(__file__).resolve().parents[1] / "workflows"
+
         def validate_node_widgets(node: dict, wf_name: str) -> None:
             ntype = node["type"]
             if ntype not in pkg.NODE_CLASS_MAPPINGS:
@@ -316,7 +321,7 @@ class TestFlashEngineMock(unittest.TestCase):
                         continue
                     if len(cfg) > 1 and isinstance(cfg[1], dict) and cfg[1].get("forceInput"):
                         continue
-                    if isinstance(cfg[0], list):
+                    if isinstance(cfg[0], list) and name != "token_file":
                         self.assertIn(
                             vals[idx],
                             cfg[0],
@@ -328,26 +333,32 @@ class TestFlashEngineMock(unittest.TestCase):
 
         for wf_name in (
             "1 - Music Generator.json",
-            "2 - ABC Cover & Arranger.json",
-            "3 - Audio to ABC.json",
-            "4 - Token Remix.json",
+            "2 - Audio to ABC.json",
+            "3 - Token Remix.json",
         ):
             wf = json.loads((wf_dir / wf_name).read_text(encoding="utf-8"))
             for node in wf["nodes"]:
                 validate_node_widgets(node, wf_name)
 
-        # Also validate standalone comparison workflows in parent Development dir if present.
-        dev_dir = wf_dir.parents[1]
-        for extra_wf in ("ACE_Flash_AB_Compare.json", "Sampler_Test_A_Native.json", "Sampler_Test_B_CleanExpressive.json"):
-            p = dev_dir / extra_wf
-            if p.is_file():
+        # Also validate all local A/B test workflows in ../ab_tests/ if present.
+        ab_dir = wf_dir.parents[1] / "ab_tests"
+        if ab_dir.is_dir():
+            for p in sorted(ab_dir.glob("*.json")):
                 wf = json.loads(p.read_text(encoding="utf-8"))
-                node_ids = {n["id"] for n in wf["nodes"]}
+                node_map = {n["id"]: n for n in wf["nodes"]}
                 for link in wf["links"]:
-                    self.assertIn(link[1], node_ids, f"Broken src link in {extra_wf}")
-                    self.assertIn(link[3], node_ids, f"Broken dst link in {extra_wf}")
+                    link_id, src_id, src_slot, dst_id, dst_slot, link_type = link
+                    self.assertIn(src_id, node_map, f"Broken src link {link_id} in {p.name}")
+                    self.assertIn(dst_id, node_map, f"Broken dst link {link_id} in {p.name}")
+                    self.assertLess(src_slot, len(node_map[src_id].get("outputs", [])), f"Bad src_slot in {p.name}")
+                    self.assertLess(dst_slot, len(node_map[dst_id].get("inputs", [])), f"Bad dst_slot in {p.name}")
+                    self.assertEqual(
+                        node_map[dst_id]["inputs"][dst_slot]["type"],
+                        link_type,
+                        f"Link type mismatch on link {link_id} in {p.name}",
+                    )
                 for node in wf["nodes"]:
-                    validate_node_widgets(node, extra_wf)
+                    validate_node_widgets(node, p.name)
 
     def test_resolve_plan_and_score_auto_duration_and_metadata_overrides(self):
         class _FakeTE:
@@ -468,6 +479,44 @@ class TestFlashEngineMock(unittest.TestCase):
         self.assertEqual(tuple(out["waveform"].shape), (1, 2, 48000))
         self.assertEqual(out["sample_rate"], 48000)
 
+    def test_load_token_bundle_dropdown_newest_first(self):
+        import os
+        import tempfile
+        import types
+        import ACEFlashTokenLab as pkg
+        from ACEFlashTokenLab.token_bundle import make_token_bundle, save_bundle_json
+
+        with tempfile.TemporaryDirectory() as tmp:
+            fake_fp = types.SimpleNamespace(get_output_directory=lambda: tmp)
+            old_fp = sys.modules.get("folder_paths")
+            sys.modules["folder_paths"] = fake_fp
+            try:
+                tok_dir = Path(tmp) / "ace_tokens"
+                b1 = make_token_bundle(
+                    codes=[10, 20, 30], lm_caption="a", dit_caption="a", lyrics="", plan="", meta={},
+                    abc="", use_abc=False, requested_duration=1.0, seed=1, loop_depth=2,
+                    kv_cache_mode="auto", sampler_config={}, telemetry_summary={},
+                )
+                p1 = save_bundle_json(b1, tok_dir / "take_00001.acetok.json")
+                p2 = save_bundle_json(b1, tok_dir / "take_00002.acetok.json")
+                os.utime(p1, (1000, 1000))
+                os.utime(p2, (2000, 2000))
+
+                cls = pkg.NODE_CLASS_MAPPINGS["ACEFlashLoadTokenBundle"]
+                choices = cls.INPUT_TYPES()["required"]["token_file"][0]
+                self.assertEqual(choices[0], "ace_tokens/take_00002.acetok.json")
+                self.assertEqual(choices[1], "ace_tokens/take_00001.acetok.json")
+                self.assertTrue(cls.VALIDATE_INPUTS("ace_tokens/take_00002.acetok.json"))
+
+                loaded, secs, _, _ = cls().load("ace_tokens/take_00002.acetok.json")
+                self.assertEqual(loaded["audio_codes"], [10, 20, 30])
+                self.assertAlmostEqual(secs, 3 / 25.0, places=4)
+            finally:
+                if old_fp is None:
+                    sys.modules.pop("folder_paths", None)
+                else:
+                    sys.modules["folder_paths"] = old_fp
+
     def test_score_treatment_and_save_abc_nodes(self):
         import tempfile
         import types
@@ -481,11 +530,11 @@ class TestFlashEngineMock(unittest.TestCase):
             'V: Vocal\n"C"c4d4e4f4|\n'
             "V: Ins\nZ|\n"
         )
-        treat_node = pkg.NODE_CLASS_MAPPINGS["ACEFlashScoreTreatment"]()
-        treated, secs, summary = treat_node.treat(sample, "Vocal to instrumental")
+        treat_node = pkg.NODE_CLASS_MAPPINGS["ACEFlashABCTools"]()
+        treated, secs, summary = treat_node.process(sample, "Vocal to instrumental", 2, 1.0)
         self.assertAlmostEqual(secs, 2.0, places=2)
         self.assertIn("120 BPM", summary)
-        self.assertIn("C major", summary)
+        self.assertIn("D major", summary)
 
         with tempfile.TemporaryDirectory() as tmp:
             fake_fp = types.SimpleNamespace(get_output_directory=lambda: tmp)

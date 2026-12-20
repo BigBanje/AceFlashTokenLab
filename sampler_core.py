@@ -83,7 +83,7 @@ class GuidanceScheduleConfig:
             return 0.5 * (1.0 - math.cos(math.pi * u))
         raise ValueError(f"Unknown guidance schedule mode: {mode!r}")
 
-    def permanently_zero_after(self, step: int, total_steps: int, fps: int = FRAMES_PER_SECOND) -> bool:
+    def permanently_zero_after(self, step: int, _total_steps: int = 0, fps: int = FRAMES_PER_SECOND) -> bool:
         """True if multiplier is 0.0 at `step` and for all remaining steps (safe to drop stream)."""
         if self.mode == "front_loaded" and self.floor_ratio <= 0.0:
             t = step / float(max(1, fps))
@@ -512,7 +512,7 @@ class FrameTelemetry:
         # Compute longest consecutive code run and unique-code ratio.
         max_run = 1
         cur_run = 1
-        for a, b in zip(codes, codes[1:]):
+        for a, b in zip(codes, codes[1:], strict=False):
             if a == b:
                 cur_run += 1
                 if cur_run > max_run:
@@ -526,7 +526,7 @@ class FrameTelemetry:
         ) if nll else 0.0
         # Fraction of low-entropy frames where chosen NLL exceeded 4.5 nats (penalty-forced tail pick).
         forced_tail = sum(
-            1 for h, lp in zip(ent, self.chosen_logp_primary) if h < 2.0 and (-lp) > 4.5
+            1 for h, lp in zip(ent, self.chosen_logp_primary, strict=True) if h < 2.0 and (-lp) > 4.5
         )
         summary = {
             "frames": n,

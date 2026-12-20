@@ -1,11 +1,11 @@
 {
-  "last_node_id": 10,
-  "last_link_id": 12,
+  "last_node_id": 11,
+  "last_link_id": 13,
   "nodes": [
     {
       "id": 1,
       "type": "CheckpointLoaderSimple",
-      "pos": [40, 60],
+      "pos": [40, 40],
       "size": [360, 98],
       "flags": {},
       "order": 0,
@@ -21,7 +21,7 @@
     {
       "id": 9,
       "type": "ACEFlashLoadABCFile",
-      "pos": [40, 195],
+      "pos": [40, 175],
       "size": [360, 185],
       "flags": {},
       "order": 1,
@@ -36,16 +36,36 @@
       "widgets_values": ["(none)", ""]
     },
     {
-      "id": 2,
-      "type": "ACEFlashGuidedGenerator",
-      "pos": [455, 60],
-      "size": [440, 760],
+      "id": 11,
+      "type": "ACEFlashABCTools",
+      "pos": [40, 395],
+      "size": [360, 140],
       "flags": {},
       "order": 2,
       "mode": 0,
+      "title": "ABC Score Tools (optional)",
+      "inputs": [
+        {"name": "abc", "type": "STRING", "link": 11}
+      ],
+      "outputs": [
+        {"name": "abc", "type": "STRING", "links": [13], "slot_index": 0},
+        {"name": "score_seconds", "type": "FLOAT", "links": [], "slot_index": 1},
+        {"name": "summary", "type": "STRING", "links": [], "slot_index": 2}
+      ],
+      "properties": {"Node name for S&R": "ACEFlashABCTools"},
+      "widgets_values": ["Preserve original", 0, 1.0]
+    },
+    {
+      "id": 2,
+      "type": "ACEFlashGuidedGenerator",
+      "pos": [455, 40],
+      "size": [440, 620],
+      "flags": {},
+      "order": 3,
+      "mode": 0,
       "inputs": [
         {"name": "clip", "type": "CLIP", "link": 2},
-        {"name": "abc", "type": "STRING", "link": 11, "widget": {"name": "abc"}}
+        {"name": "abc", "type": "STRING", "link": 13}
       ],
       "outputs": [
         {"name": "positive", "type": "CONDITIONING", "links": [4], "slot_index": 0},
@@ -65,23 +85,20 @@
         "Auto",
         "Auto",
         42,
-        "fixed",
-        1.2,
+        "randomize",
+        0.0,
         1.0,
-        "Melody only (lock chords)",
-        "Clean & Expressive (Recommended)",
-        true,
-        "",
-        ""
+        "Full score",
+        "Clean & Expressive (Recommended)"
       ]
     },
     {
       "id": 3,
       "type": "EmptyAceMusicFlashLatentAudio",
-      "pos": [955, 260],
+      "pos": [955, 240],
       "size": [300, 82],
       "flags": {},
-      "order": 3,
+      "order": 4,
       "mode": 0,
       "inputs": [
         {"name": "seconds", "type": "FLOAT", "link": 6, "widget": {"name": "seconds"}}
@@ -95,10 +112,10 @@
     {
       "id": 4,
       "type": "KSampler",
-      "pos": [1305, 100],
+      "pos": [1305, 80],
       "size": [315, 262],
       "flags": {},
-      "order": 4,
+      "order": 5,
       "mode": 0,
       "inputs": [
         {"name": "model", "type": "MODEL", "link": 1},
@@ -110,15 +127,15 @@
         {"name": "LATENT", "type": "LATENT", "links": [8], "slot_index": 0}
       ],
       "properties": {"Node name for S&R": "KSampler"},
-      "widgets_values": [42, "fixed", 15, 1.0, "ab3", "simple", 1.0]
+      "widgets_values": [42, "randomize", 15, 1.0, "ab3", "simple", 1.0]
     },
     {
       "id": 5,
       "type": "VAEDecodeAudio",
-      "pos": [1665, 100],
+      "pos": [1665, 80],
       "size": [210, 46],
       "flags": {},
-      "order": 5,
+      "order": 6,
       "mode": 0,
       "inputs": [
         {"name": "samples", "type": "LATENT", "link": 8},
@@ -132,10 +149,10 @@
     {
       "id": 10,
       "type": "ACEFlashHissyfilter",
-      "pos": [1915, 100],
+      "pos": [1915, 80],
       "size": [280, 110],
       "flags": {},
-      "order": 6,
+      "order": 7,
       "mode": 0,
       "inputs": [
         {"name": "audio", "type": "AUDIO", "link": 9}
@@ -149,24 +166,24 @@
     {
       "id": 6,
       "type": "SaveAudio",
-      "pos": [2240, 100],
+      "pos": [2240, 80],
       "size": [315, 112],
       "flags": {},
-      "order": 7,
+      "order": 8,
       "mode": 0,
       "inputs": [
         {"name": "audio", "type": "AUDIO", "link": 12}
       ],
       "properties": {"Node name for S&R": "SaveAudio"},
-      "widgets_values": ["audio/ace_guided_studio"]
+      "widgets_values": ["audio/ace_music"]
     },
     {
       "id": 7,
       "type": "ACEFlashSaveTokenBundle",
-      "pos": [955, 410],
+      "pos": [955, 390],
       "size": [320, 106],
       "flags": {},
-      "order": 7,
+      "order": 9,
       "mode": 0,
       "inputs": [
         {"name": "token_bundle", "type": "ACE_TOKEN_BUNDLE", "link": 10}
@@ -180,14 +197,14 @@
     {
       "id": 8,
       "type": "Note",
-      "pos": [40, 420],
-      "size": [360, 320],
+      "pos": [40, 570],
+      "size": [360, 310],
       "flags": {},
-      "order": 8,
+      "order": 10,
       "mode": 0,
       "properties": {"text": ""},
       "widgets_values": [
-        "ACE Flash · Guided Studio Quick Guide\n\n• Optional .abc upload: Click 'Upload .abc file' on 'Load ABC File' — BPM, key, time signature, and song duration import automatically when left at 0 / Auto.\n\n• duration = 0 (Auto): Matches your uploaded .abc length automatically, or defaults to 30 s with no .abc. Set any number (e.g. 60, 120) to override.\n\n• bpm / key / time_signature / language: Leave at 0 / Auto to follow your .abc (or let ACE decide), or set them directly.\n\n• style_strength (1.0 – 1.6): Steers more strongly toward your caption (and away from negative_caption if filled in).\n\n• sampler_preset: 'Clean & Expressive' keeps vocals and quiet sections cleaner."
+        "Music Generator & ABC Cover Guide\n\n• style_strength (default 0.0 = off, 1x speed): Raise to 1.0 – 1.6 to push ACE much harder toward your caption (and away from negative_caption if filled in; ~2x LM time).\n\n• Optional .abc upload: Click 'Upload .abc file' on 'Load ABC File'. BPM, key, time signature, and duration import automatically when left at 0 / Auto. Use 'ABC Score Tools' to transpose, scale tempo, or convert vocals to instrumental.\n\n• score_adherence (default 1.0 = normal, 1x speed): Lower to 0.4 – 0.7 for looser .abc inspiration, or raise to 1.2 – 1.5 for tighter lock (~2x LM time).\n\n• Hissyfilter: Set strength = 0.0 to bypass. Works automatically when hissyfilter.safetensors is in ComfyUI/models/audio_encoders/."
       ],
       "color": "#232",
       "bgcolor": "#353"
@@ -204,8 +221,9 @@
     [8, 4, 0, 5, 0, "LATENT"],
     [9, 5, 0, 10, 0, "AUDIO"],
     [10, 2, 3, 7, 0, "ACE_TOKEN_BUNDLE"],
-    [11, 9, 0, 2, 1, "STRING"],
-    [12, 10, 0, 6, 0, "AUDIO"]
+    [11, 9, 0, 11, 0, "STRING"],
+    [12, 10, 0, 6, 0, "AUDIO"],
+    [13, 11, 0, 2, 1, "STRING"]
   ],
   "groups": [],
   "config": {},
