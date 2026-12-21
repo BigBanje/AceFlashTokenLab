@@ -1,6 +1,6 @@
 {
   "last_node_id": 11,
-  "last_link_id": 13,
+  "last_link_id": 14,
   "nodes": [
     {
       "id": 1,
@@ -88,8 +88,7 @@
         "randomize",
         0.0,
         1.0,
-        "Full score",
-        "Clean & Expressive (Recommended)"
+        "Full score"
       ]
     },
     {
@@ -124,7 +123,7 @@
         {"name": "latent_image", "type": "LATENT", "link": 7}
       ],
       "outputs": [
-        {"name": "LATENT", "type": "LATENT", "links": [8], "slot_index": 0}
+        {"name": "LATENT", "type": "LATENT", "links": [8, 14], "slot_index": 0}
       ],
       "properties": {"Node name for S&R": "KSampler"},
       "widgets_values": [42, "randomize", 15, 1.0, "ab3", "simple", 1.0]
@@ -180,13 +179,14 @@
     {
       "id": 7,
       "type": "ACEFlashSaveTokenBundle",
-      "pos": [955, 390],
-      "size": [320, 106],
+      "pos": [1665, 220],
+      "size": [330, 120],
       "flags": {},
       "order": 9,
       "mode": 0,
       "inputs": [
-        {"name": "token_bundle", "type": "ACE_TOKEN_BUNDLE", "link": 10}
+        {"name": "token_bundle", "type": "ACE_TOKEN_BUNDLE", "link": 10},
+        {"name": "latent", "type": "LATENT", "link": 14}
       ],
       "outputs": [
         {"name": "saved_path", "type": "STRING", "links": [], "slot_index": 0}
@@ -223,7 +223,8 @@
     [10, 2, 3, 7, 0, "ACE_TOKEN_BUNDLE"],
     [11, 9, 0, 11, 0, "STRING"],
     [12, 10, 0, 6, 0, "AUDIO"],
-    [13, 11, 0, 2, 1, "STRING"]
+    [13, 11, 0, 2, 1, "STRING"],
+    [14, 4, 0, 7, 1, "LATENT"]
   ],
   "groups": [],
   "config": {},

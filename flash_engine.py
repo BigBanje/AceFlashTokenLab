@@ -33,7 +33,7 @@ from .sampler_core import (
     combine_guided_logits,
     sample_next_music_token,
 )
-from .token_bundle import make_token_bundle
+from .token_bundle import make_token_bundle, validate_token_bundle
 
 INSTRUCTION = "Generate audio semantic tokens based on the given conditions:"
 MUSIC_START = 248077
@@ -427,6 +427,7 @@ def generate_guided_music_codes(
     style_neg_prefix_ids: Optional[list[int]] = None,
     timeline_b_prefix_ids: Optional[list[int]] = None,
     prefix_codes: Optional[list[int]] = None,
+    min_frames: int = 0,
     # Dependency-injection hooks for mock/unit testing without ComfyUI runtime:
     cache_factory=None,
     state_cls=None,
@@ -600,6 +601,10 @@ def generate_guided_music_codes(
                 fps=FRAMES_PER_SECOND,
             )
 
+            if min_frames > 0 and global_step < min_frames:
+                combined_logits = combined_logits.clone()
+                combined_logits[:NUM_STOPS] = float("-inf")
+
             reduced_tok, eff_temp, _ = sample_next_music_token(
                 combined_logits,
                 sampler_cfg,
@@ -732,6 +737,8 @@ def run_guided_generation_pipeline(
     language_override: str = "Auto",
     prefix_codes: Optional[list[int]] = None,
     parent_bundle_sha256: Optional[str] = None,
+    lm_stop_frames: Optional[int] = None,
+    min_frames: int = 0,
 ) -> tuple[list[list[Any]], list[list[Any]], float, dict[str, Any]]:
     """Full guided LM + DiT conditioning pipeline returning (pos_cond, neg_cond, seconds, token_bundle)."""
     import comfy.model_management as mm
@@ -851,6 +858,8 @@ def run_guided_generation_pipeline(
             timeline_b_ids = tok.lm.encode(b_text, add_special_tokens=False).ids
 
         limit = max(1, math.floor(float(eff_duration) * FRAMES_PER_SECOND))
+        if lm_stop_frames is not None and int(lm_stop_frames) > 0:
+            limit = max(1, int(lm_stop_frames))
         codes, telemetry = generate_guided_music_codes(
             te.lm,
             primary_prefix_ids=primary_ids,
@@ -865,6 +874,7 @@ def run_guided_generation_pipeline(
             style_neg_prefix_ids=style_neg_ids,
             timeline_b_prefix_ids=timeline_b_ids,
             prefix_codes=prefix_codes,
+            min_frames=int(min_frames),
         )
 
     if device.type == "cuda":
@@ -925,3 +935,346 @@ def run_guided_generation_pipeline(
     )
     actual_seconds = len(codes) / float(FRAMES_PER_SECOND)
     return pos_cond, neg_cond, actual_seconds, bundle
+
+
+def pad_or_crop_audio_latent(latent: torch.Tensor, target_frames: int) -> torch.Tensor:
+    """Resize `[B, 128, T]` audio latent to `target_frames` by zero-padding or cropping on the right."""
+    if target_frames < 1:
+        raise ValueError("target_frames must be >= 1.")
+    cur = int(latent.shape[-1])
+    if cur == target_frames:
+        return latent.clone()
+    if cur > target_frames:
+        return latent[:, :, :target_frames].clone()
+    out = torch.zeros((latent.shape[0], latent.shape[1], target_frames), dtype=latent.dtype, device=latent.device)
+    out[:, :, :cur] = latent
+    return out
+
+
+def make_clean_context_wrapper(
+    source_latent: torch.Tensor,
+    keep_bool_1d: torch.Tensor,
+    dit_module: Any = None,
+):
+    """Build a ComfyUI `set_model_unet_function_wrapper` for ACE Flash clean-context repaint/extend.
+
+    Sets `mask_embed = 0` on kept frames (and odd-frame pad) while injecting the clean un-noised
+    `source_latent` directly into `x` on every diffusion step, supporting both cfg=1 and cfg>1 batches.
+    """
+    src_cpu = source_latent[:1].detach().float().cpu().contiguous()
+    keep_cpu = keep_bool_1d.detach().to(dtype=torch.bool, device="cpu").contiguous()
+    cached_mask: dict[tuple[int, torch.device, torch.dtype], torch.Tensor] = {}
+
+    def wrapper(model_function, params):
+        c = dict(params["c"])
+        fixed = c["fixed"]
+        x = params["input"]
+
+        dit = dit_module
+        if dit is None:
+            owner = getattr(model_function, "__self__", None)
+            dit = getattr(owner, "diffusion_model", None)
+        if dit is None or not hasattr(dit, "embeddings") or not hasattr(dit.embeddings, "mask_embed"):
+            raise ValueError("ACE Flash Section Repaint requires an ACE Music V1 Flash model.")
+
+        t_pad = int(fixed.shape[1])
+        key = (t_pad, fixed.device, fixed.dtype)
+        if key not in cached_mask:
+            kbool = keep_cpu.to(device=fixed.device)
+            orig_len = int(kbool.shape[0])
+            if orig_len < t_pad:
+                kbool_pad = torch.cat(
+                    (kbool, torch.zeros(t_pad - orig_len, device=fixed.device, dtype=torch.bool)), dim=0
+                )
+            else:
+                kbool_pad = kbool[:t_pad]
+
+            pos_all = torch.arange(t_pad, device=fixed.device)
+            # Match AceMusicFlashDiT.prepare: mask=0 on kept frames and odd-frame pad, mask=1 on repainted frames.
+            msk = torch.where(pos_all < orig_len, (~kbool_pad).long(), torch.zeros_like(pos_all))
+            with torch.no_grad():
+                cached_mask[key] = dit.embeddings.mask_embed(msk, out_dtype=fixed.dtype)[None]
+
+        msk_emb = cached_mask[key]
+        if fixed.shape[0] > 1:
+            msk_emb = msk_emb.expand(fixed.shape[0], -1, -1)
+        c["fixed"] = torch.cat((fixed[:, :, :2048], msk_emb, fixed[:, :, 4096:]), dim=-1)
+
+        x_out = x.clone()
+        t_cur = int(x_out.shape[-1])
+        kbool_x = keep_cpu[:t_cur].to(device=x_out.device)
+        if kbool_x.any():
+            src_x = src_cpu[:, :, :t_cur].to(device=x_out.device, dtype=x_out.dtype)
+            if x_out.shape[0] > 1:
+                src_x = src_x.expand(x_out.shape[0], -1, -1)
+            x_out[:, :, kbool_x] = src_x[:, :, kbool_x]
+
+        return model_function(x_out, params["timestep"], **c)
+
+    return wrapper
+
+
+def run_section_repaint_pipeline(
+    model: Any,
+    clip: Any,
+    *,
+    token_bundle: dict[str, Any],
+    source_latent: dict[str, Any] | None,
+    mode: str,
+    start_seconds: float,
+    end_seconds: float,
+    lyrics: str,
+    caption: str,
+    negative_caption: str,
+    seed: int,
+    sampler_cfg: MusicalSamplerConfig,
+    loop_depth: int = 2,
+    kv_cache_mode: str = "auto",
+    dit_caption_override: str = "",
+) -> tuple[Any, list[list[Any]], list[list[Any]], dict[str, Any], dict[str, Any], str]:
+    """Run true bit-locked Song Extension or Middle Section Rewrite for ACE Music V1 Flash."""
+    bundle = validate_token_bundle(token_bundle)
+    if not isinstance(source_latent, dict) or not isinstance(source_latent.get("samples"), torch.Tensor):
+        raise ValueError(
+            "This saved take does not include an audio fingerprint (.acelat.safetensors). "
+            "Generate a fresh song in '1 - Music Generator.json' (or connect KSampler's LATENT output) "
+            "to extend or repaint sections."
+        )
+
+    src_samples = source_latent["samples"].detach().float().cpu()
+    if src_samples.ndim == 2:
+        src_samples = src_samples.unsqueeze(0)
+    if src_samples.ndim != 3 or src_samples.shape[1] != 128 or src_samples.shape[2] < 1:
+        raise ValueError(f"Expected ACE Flash audio LATENT of shape [B, 128, T], got {tuple(src_samples.shape)}.")
+    src_samples = src_samples[:1].contiguous()
+
+    orig_codes = list(bundle["audio_codes"])
+    orig_frames = min(len(orig_codes), int(src_samples.shape[-1]))
+    orig_codes = orig_codes[:orig_frames]
+    src_samples = src_samples[:, :, :orig_frames]
+    orig_seconds = orig_frames / float(FRAMES_PER_SECOND)
+
+    eff_caption = caption.strip() or str(bundle.get("lm_caption") or bundle.get("dit_caption") or "")
+    eff_dit_caption = dit_caption_override.strip() or caption.strip() or str(bundle.get("dit_caption") or eff_caption)
+    eff_lyrics = lyrics if lyrics.strip() else str(bundle.get("lyrics") or "")
+
+    orig_meta = dict(bundle.get("meta") or {})
+    orig_plan = str(bundle.get("plan") or "")
+    bpm_val = int(orig_meta.get("bpm") or 0)
+    key_val = str(orig_meta.get("keyscale") or "Auto")
+    ts_val = str(orig_meta.get("timesignature") or "Auto")
+    lang_val = str(orig_meta.get("language") or "Auto")
+
+    if float(end_seconds) <= float(start_seconds):
+        raise ValueError(
+            f"end_seconds ({end_seconds:.2f}s) must be greater than start_seconds ({start_seconds:.2f}s)."
+        )
+
+    if mode == "Extend song":
+        if float(start_seconds) <= 0.0:
+            raise ValueError(
+                "In 'Extend song' mode, start_seconds must be > 0 (everything before start_seconds stays locked)."
+            )
+        start_frame = max(1, min(orig_frames, int(round(float(start_seconds) * FRAMES_PER_SECOND))))
+        target_frames = max(start_frame + 1, int(round(float(end_seconds) * FRAMES_PER_SECOND)))
+        target_seconds = target_frames / float(FRAMES_PER_SECOND)
+
+        patched_plan = orig_plan
+        if patched_plan.strip():
+            patched_plan, _ = apply_metadata_to_plan(patched_plan, orig_meta, {"duration": target_seconds})
+            if caption.strip():
+                patched_plan = rewrite_plan_caption(patched_plan, eff_caption)
+
+        min_ext_frames = min(target_frames, start_frame + FRAMES_PER_SECOND)
+        _, _, _, gen_bundle = run_guided_generation_pipeline(
+            clip,
+            caption=eff_caption,
+            lyrics=eff_lyrics,
+            duration=target_seconds,
+            seed=seed,
+            plan=patched_plan,
+            use_abc=False,
+            abc="",
+            loop_depth=loop_depth,
+            kv_cache_mode=kv_cache_mode,
+            sampler_cfg=sampler_cfg,
+            score_contrast_mode="none",
+            negative_caption=negative_caption,
+            dit_caption_override=eff_dit_caption,
+            bpm_override=bpm_val,
+            key_override=key_val,
+            time_signature_override=ts_val,
+            language_override=lang_val,
+            prefix_codes=orig_codes[:start_frame],
+            parent_bundle_sha256=bundle.get("codes_sha256"),
+            lm_stop_frames=target_frames,
+            min_frames=min_ext_frames,
+        )
+
+        final_codes = list(gen_bundle["audio_codes"])[:target_frames]
+        if len(final_codes) <= start_frame:
+            final_codes = orig_codes[:start_frame] + [orig_codes[start_frame - 1]] * (target_frames - start_frame)
+        final_frames = len(final_codes)
+        final_seconds = final_frames / float(FRAMES_PER_SECOND)
+
+        init_latent = pad_or_crop_audio_latent(src_samples[:, :, :start_frame], final_frames)
+        keep_bool = torch.zeros(final_frames, dtype=torch.bool)
+        keep_bool[:start_frame] = True
+        if final_codes == gen_bundle["audio_codes"]:
+            new_bundle = gen_bundle
+        else:
+            new_bundle = make_token_bundle(
+                codes=final_codes,
+                lm_caption=eff_caption,
+                dit_caption=eff_dit_caption,
+                lyrics=eff_lyrics,
+                plan=gen_bundle.get("plan", patched_plan),
+                meta=gen_bundle.get("meta", orig_meta),
+                abc="",
+                use_abc=False,
+                requested_duration=final_seconds,
+                seed=seed,
+                loop_depth=loop_depth,
+                kv_cache_mode=kv_cache_mode,
+                sampler_config=gen_bundle.get("sampler_config", {}),
+                telemetry_summary=gen_bundle.get("telemetry_summary", {}),
+                telemetry_series=gen_bundle.get("telemetry_series", {}),
+                runtime_seconds=gen_bundle.get("runtime_seconds"),
+                peak_vram_mb=gen_bundle.get("peak_vram_mb"),
+                parent_bundle_sha256=bundle.get("codes_sha256"),
+                prefix_frames_kept=start_frame,
+                extra={
+                    "repaint_mode": mode,
+                    "start_seconds": round(start_frame / float(FRAMES_PER_SECOND), 2),
+                    "end_seconds": round(final_seconds, 2),
+                },
+            )
+        kept_desc = f"0.00s–{start_frame / FRAMES_PER_SECOND:.2f}s locked"
+        edit_desc = f"{start_frame / FRAMES_PER_SECOND:.2f}s–{final_seconds:.2f}s generated"
+
+    elif mode == "Rewrite middle":
+        start_frame = max(0, int(round(float(start_seconds) * FRAMES_PER_SECOND)))
+        if start_frame >= orig_frames:
+            raise ValueError(
+                f"start_seconds ({start_seconds:.2f}s) is past the end of this take ({orig_seconds:.2f}s)."
+            )
+        end_frame = min(orig_frames, max(start_frame + 1, int(round(float(end_seconds) * FRAMES_PER_SECOND))))
+
+        patched_plan = orig_plan
+        if patched_plan.strip():
+            patched_plan, _ = apply_metadata_to_plan(patched_plan, orig_meta, {"duration": orig_seconds})
+            if caption.strip():
+                patched_plan = rewrite_plan_caption(patched_plan, eff_caption)
+
+        _, _, _, gen_bundle = run_guided_generation_pipeline(
+            clip,
+            caption=eff_caption,
+            lyrics=eff_lyrics,
+            duration=orig_seconds,
+            seed=seed,
+            plan=patched_plan,
+            use_abc=False,
+            abc="",
+            loop_depth=loop_depth,
+            kv_cache_mode=kv_cache_mode,
+            sampler_cfg=sampler_cfg,
+            score_contrast_mode="none",
+            negative_caption=negative_caption,
+            dit_caption_override=eff_dit_caption,
+            bpm_override=bpm_val,
+            key_override=key_val,
+            time_signature_override=ts_val,
+            language_override=lang_val,
+            prefix_codes=orig_codes[:start_frame] if start_frame > 0 else None,
+            parent_bundle_sha256=bundle.get("codes_sha256"),
+            lm_stop_frames=end_frame,
+            min_frames=end_frame,
+        )
+
+        mid_len = end_frame - start_frame
+        new_seg = list(gen_bundle["audio_codes"])[start_frame:end_frame]
+        if len(new_seg) < mid_len:
+            pad_tok = new_seg[-1] if new_seg else (orig_codes[start_frame - 1] if start_frame > 0 else orig_codes[0])
+            new_seg = new_seg + [pad_tok] * (mid_len - len(new_seg))
+
+        final_codes = orig_codes[:start_frame] + new_seg + orig_codes[end_frame:]
+        final_frames = len(final_codes)
+        final_seconds = final_frames / float(FRAMES_PER_SECOND)
+
+        init_latent = src_samples[:, :, :final_frames].clone()
+        keep_bool = torch.ones(final_frames, dtype=torch.bool)
+        keep_bool[start_frame:end_frame] = False
+
+        new_bundle = make_token_bundle(
+            codes=final_codes,
+            lm_caption=eff_caption,
+            dit_caption=eff_dit_caption,
+            lyrics=eff_lyrics,
+            plan=gen_bundle.get("plan", patched_plan),
+            meta=gen_bundle.get("meta", orig_meta),
+            abc="",
+            use_abc=False,
+            requested_duration=final_seconds,
+            seed=seed,
+            loop_depth=loop_depth,
+            kv_cache_mode=kv_cache_mode,
+            sampler_config=gen_bundle.get("sampler_config", {}),
+            telemetry_summary=gen_bundle.get("telemetry_summary", {}),
+            telemetry_series=gen_bundle.get("telemetry_series", {}),
+            runtime_seconds=gen_bundle.get("runtime_seconds"),
+            peak_vram_mb=gen_bundle.get("peak_vram_mb"),
+            parent_bundle_sha256=bundle.get("codes_sha256"),
+            prefix_frames_kept=start_frame,
+            extra={
+                "repaint_mode": mode,
+                "start_seconds": round(start_frame / float(FRAMES_PER_SECOND), 2),
+                "end_seconds": round(end_frame / float(FRAMES_PER_SECOND), 2),
+            },
+        )
+        suffix_desc = (
+            f" & {end_frame / FRAMES_PER_SECOND:.2f}s–{final_seconds:.2f}s" if end_frame < final_frames else ""
+        )
+        kept_desc = f"0.00s–{start_frame / FRAMES_PER_SECOND:.2f}s{suffix_desc} locked"
+        edit_desc = f"{start_frame / FRAMES_PER_SECOND:.2f}s–{end_frame / FRAMES_PER_SECOND:.2f}s rewritten"
+    else:
+        raise ValueError(f"Unknown repaint mode: {mode!r}")
+
+    eff_lang = _normalize_language_override(lang_val)
+    eff_meta = new_bundle.get("meta") or orig_meta
+    pos_cond = encode_dit_conditioning(
+        clip,
+        codes=final_codes,
+        dit_caption=eff_dit_caption,
+        lyrics=eff_lyrics,
+        meta=eff_meta,
+        duration=final_seconds,
+        language_override=eff_lang,
+    )
+    neg_cond = encode_dit_conditioning(
+        clip,
+        codes=final_codes,
+        dit_caption=negative_caption.strip(),
+        lyrics=eff_lyrics,
+        meta=eff_meta,
+        duration=final_seconds,
+        language_override=eff_lang,
+    )
+
+    noise_mask = (~keep_bool).float().view(1, 1, final_frames)
+    patched_model = model.clone()
+    dit_module = getattr(getattr(patched_model, "model", None), "diffusion_model", None)
+    patched_model.set_model_unet_function_wrapper(
+        make_clean_context_wrapper(init_latent, keep_bool, dit_module=dit_module)
+    )
+
+    latent_out = {
+        "samples": init_latent,
+        "noise_mask": noise_mask,
+        "type": "audio",
+    }
+    diag = (
+        f"ACE Section Repaint ({mode})  |  {final_frames} frames ({final_seconds:.2f} s)\n"
+        f"Regions: {kept_desc}  |  {edit_desc}\n"
+        f"Parent: {bundle['codes_sha256'][:12]}...  ->  New: {new_bundle['codes_sha256'][:12]}..."
+    )
+    return patched_model, pos_cond, neg_cond, latent_out, new_bundle, diag

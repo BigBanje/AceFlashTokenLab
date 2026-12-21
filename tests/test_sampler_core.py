@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import math
 import sys
 import unittest
 from pathlib import Path
@@ -13,9 +12,7 @@ import torch.nn.functional as F
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from ACEFlashTokenLab.sampler_core import (
-    FRAMES_PER_SECOND,
     NUM_STOPS,
-    REDUCED_VOCAB_SIZE,
     FrameTelemetry,
     GuidanceScheduleConfig,
     MusicalSamplerConfig,

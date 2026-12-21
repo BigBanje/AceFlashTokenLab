@@ -240,6 +240,18 @@ class TestFlashEngineMock(unittest.TestCase):
         )
         self.assertEqual(codes, [300] * 8)
 
+    def test_min_frames_suppresses_premature_stop_token(self):
+        cfg = MusicalSamplerConfig(temperature=0.0, repetition_mode="none")
+        # Without min_frames, sig 40 stops after 8 frames; with min_frames=14, STOP is suppressed until step 14!
+        codes, _ = self._run(
+            primary_prefix_ids=[40, 1, 2, 3],
+            limit=30,
+            seed=1,
+            sampler_cfg=cfg,
+            min_frames=14,
+        )
+        self.assertEqual(len(codes), 14)
+
     def test_rewrite_plan_caption_preserves_all_other_fields(self):
         plan = '<think>\nbpm: 92\ncaption: "Smoky jazz"\nduration: 30\nkeyscale: "D minor"\nlanguage: "en"\ntimesignature: 4\n</think>'
         rewritten = rewrite_plan_caption(plan, "Generic pop")
@@ -254,6 +266,7 @@ class TestFlashEngineMock(unittest.TestCase):
             "1 - Music Generator.json",
             "2 - Audio to ABC.json",
             "3 - Token Remix.json",
+            "4 - Extend & Repaint.json",
         )
         for name in workflow_names:
             data = json.loads((wf_dir / name).read_text(encoding="utf-8"))
@@ -282,6 +295,7 @@ class TestFlashEngineMock(unittest.TestCase):
             "ACEFlashSaveTokenBundle",
             "ACEFlashLoadTokenBundle",
             "ACEFlashReconditionTokens",
+            "ACEFlashSectionRepaint",
             "ACEFlashHissyfilter",
         }
         self.assertEqual(set(pkg.NODE_CLASS_MAPPINGS.keys()), expected)
@@ -296,7 +310,7 @@ class TestFlashEngineMock(unittest.TestCase):
             n = 0
             for section in ("required", "optional"):
                 for name, cfg in spec.get(section, {}).items():
-                    if cfg[0] in ("CLIP", "AUDIO", "ACE_TOKEN_BUNDLE", "ACE_ADVANCED_OPTIONS"):
+                    if cfg[0] in ("MODEL", "CLIP", "AUDIO", "LATENT", "ACE_TOKEN_BUNDLE", "ACE_ADVANCED_OPTIONS"):
                         continue
                     if len(cfg) > 1 and isinstance(cfg[1], dict) and cfg[1].get("forceInput"):
                         continue
@@ -317,7 +331,7 @@ class TestFlashEngineMock(unittest.TestCase):
             idx = 0
             for section in ("required", "optional"):
                 for name, cfg in spec.get(section, {}).items():
-                    if cfg[0] in ("CLIP", "AUDIO", "ACE_TOKEN_BUNDLE", "ACE_ADVANCED_OPTIONS"):
+                    if cfg[0] in ("MODEL", "CLIP", "AUDIO", "LATENT", "ACE_TOKEN_BUNDLE", "ACE_ADVANCED_OPTIONS"):
                         continue
                     if len(cfg) > 1 and isinstance(cfg[1], dict) and cfg[1].get("forceInput"):
                         continue
@@ -335,6 +349,7 @@ class TestFlashEngineMock(unittest.TestCase):
             "1 - Music Generator.json",
             "2 - Audio to ABC.json",
             "3 - Token Remix.json",
+            "4 - Extend & Repaint.json",
         ):
             wf = json.loads((wf_dir / wf_name).read_text(encoding="utf-8"))
             for node in wf["nodes"]:
@@ -508,9 +523,20 @@ class TestFlashEngineMock(unittest.TestCase):
                 self.assertEqual(choices[1], "ace_tokens/take_00001.acetok.json")
                 self.assertTrue(cls.VALIDATE_INPUTS("ace_tokens/take_00002.acetok.json"))
 
-                loaded, secs, _, _ = cls().load("ace_tokens/take_00002.acetok.json")
+                loaded, secs, _, _, lat = cls().load("ace_tokens/take_00002.acetok.json")
                 self.assertEqual(loaded["audio_codes"], [10, 20, 30])
                 self.assertAlmostEqual(secs, 3 / 25.0, places=4)
+                self.assertIsNone(lat)
+
+                # Save a new take WITH companion latent and verify exact bit-for-bit reload.
+                save_cls = pkg.NODE_CLASS_MAPPINGS["ACEFlashSaveTokenBundle"]
+                src_lat = torch.randn(1, 128, 3, dtype=torch.float32)
+                saved_rel = save_cls().save(b1, "ace_tokens/with_lat", False, latent={"samples": src_lat})["result"][0]
+                loaded2, secs2, _, _, lat2 = cls().load(saved_rel)
+                self.assertEqual(loaded2["audio_codes"], [10, 20, 30])
+                self.assertAlmostEqual(secs2, 3 / 25.0, places=4)
+                self.assertIsNotNone(lat2)
+                self.assertTrue(torch.equal(lat2["samples"], src_lat))
             finally:
                 if old_fp is None:
                     sys.modules.pop("folder_paths", None)

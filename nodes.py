@@ -14,84 +14,46 @@ from .abc_tools import (
     extract_abc_metadata,
     process_abc_score,
 )
-from .flash_engine import encode_dit_conditioning, run_guided_generation_pipeline
+from .flash_engine import (
+    encode_dit_conditioning,
+    run_guided_generation_pipeline,
+    run_section_repaint_pipeline,
+)
 from .sampler_core import (
     FRAMES_PER_SECOND,
     GuidanceScheduleConfig,
     MusicalSamplerConfig,
 )
 from .token_bundle import (
+    companion_latent_path,
     format_diagnostics,
     load_bundle_json,
+    load_companion_latent,
     save_bundle_json,
+    save_companion_latent,
     slice_prefix_codes,
+    summarize_bundle_info,
     validate_token_bundle,
 )
 
 CATEGORY = "audio/ACE Flash Token Lab"
 DEFAULT_NEG_CAPTION = ""
 
-SAMPLER_PRESETS: dict[str, dict[str, Any]] = {
-    "Clean & Expressive (Recommended)": dict(
-        repetition_mode="additive_capped",
-        repetition_penalty=1.2,
-        penalty_window=50,
-        presence_penalty=0.25,
-        frequency_penalty=0.12,
-        sustain_protect_prob=0.65,
-        temperature=1.0,
-        adaptive_temp=True,
-        temp_min=0.82,
-        temp_max=1.15,
-        min_p=0.05,
-        top_k=100,
-        top_p=0.95,
-    ),
-    "Clean & Steady": dict(
-        repetition_mode="additive_capped",
-        repetition_penalty=1.2,
-        penalty_window=50,
-        presence_penalty=0.25,
-        frequency_penalty=0.12,
-        sustain_protect_prob=0.65,
-        temperature=0.88,
-        adaptive_temp=False,
-        temp_min=0.80,
-        temp_max=1.05,
-        min_p=0.06,
-        top_k=100,
-        top_p=0.92,
-    ),
-    "Expressive & Bold": dict(
-        repetition_mode="motif_safe_antistall",
-        repetition_penalty=1.2,
-        penalty_window=50,
-        presence_penalty=0.20,
-        frequency_penalty=0.10,
-        sustain_protect_prob=0.65,
-        temperature=1.05,
-        adaptive_temp=True,
-        temp_min=0.90,
-        temp_max=1.22,
-        min_p=0.04,
-        top_k=120,
-        top_p=0.95,
-    ),
-    "Native ComfyUI": dict(
-        repetition_mode="native_exp",
-        repetition_penalty=1.2,
-        penalty_window=50,
-        presence_penalty=0.25,
-        frequency_penalty=0.12,
-        sustain_protect_prob=0.65,
-        temperature=1.0,
-        adaptive_temp=False,
-        temp_min=0.80,
-        temp_max=1.15,
-        min_p=0.0,
-        top_k=100,
-        top_p=0.95,
-    ),
+# Stock ACE Music V1 Flash music-stage sampling defaults (exact ComfyUI parity).
+_STOCK_SAMPLER_DEFAULTS: dict[str, Any] = {
+    "repetition_mode": "native_exp",
+    "repetition_penalty": 1.2,
+    "penalty_window": 50,
+    "presence_penalty": 0.25,
+    "frequency_penalty": 0.12,
+    "sustain_protect_prob": 0.65,
+    "temperature": 1.0,
+    "adaptive_temp": False,
+    "temp_min": 0.80,
+    "temp_max": 1.15,
+    "min_p": 0.0,
+    "top_k": 100,
+    "top_p": 0.95,
 }
 
 SCORE_MODE_MAP = {
@@ -120,6 +82,60 @@ _SAMPLER_OVERRIDE_KEYS = (
     "frequency_penalty", "sustain_protect_prob", "temperature", "adaptive_temp",
     "temp_min", "temp_max", "min_p", "top_k", "top_p",
 )
+
+
+def _build_sampler_config(
+    adv: dict[str, Any],
+    *,
+    style_strength: float,
+    score_adherence: float = 1.0,
+) -> tuple[MusicalSamplerConfig, str]:
+    sampler_vals = dict(_STOCK_SAMPLER_DEFAULTS)
+    if adv.get("override_sampler"):
+        for k in _SAMPLER_OVERRIDE_KEYS:
+            if k in adv:
+                sampler_vals[k] = adv[k]
+
+    style_sched = GuidanceScheduleConfig(
+        mode=adv.get("style_schedule", "constant"),
+        onset_seconds=float(adv.get("style_onset_seconds", 6.0)),
+        decay_end_seconds=float(adv.get("style_decay_end_seconds", 14.0)),
+        floor_ratio=float(adv.get("style_floor_ratio", 0.25)),
+    )
+    timeline_b = str(adv.get("timeline_caption_b", "") or "")
+    timeline_sched = (
+        GuidanceScheduleConfig(
+            mode="section_ramp",
+            ramp_start_seconds=float(adv.get("timeline_ramp_start", 12.0)),
+            ramp_end_seconds=float(adv.get("timeline_ramp_end", 20.0)),
+        )
+        if timeline_b.strip()
+        else None
+    )
+
+    apc_beta = float(adv.get("apc_beta", 0.05))
+    cfg = MusicalSamplerConfig(
+        temperature=float(sampler_vals["temperature"]),
+        adaptive_temp=bool(sampler_vals["adaptive_temp"]),
+        temp_min=float(sampler_vals["temp_min"]),
+        temp_max=float(sampler_vals["temp_max"]),
+        top_k=int(sampler_vals["top_k"]),
+        top_p=float(sampler_vals["top_p"]),
+        min_p=float(sampler_vals["min_p"]),
+        repetition_mode=str(sampler_vals["repetition_mode"]),
+        penalty_window=int(sampler_vals["penalty_window"]),
+        repetition_penalty=float(sampler_vals["repetition_penalty"]),
+        presence_penalty=float(sampler_vals["presence_penalty"]),
+        frequency_penalty=float(sampler_vals["frequency_penalty"]),
+        sustain_protect_prob=float(sampler_vals["sustain_protect_prob"]),
+        score_guidance_scale=float(score_adherence),
+        score_apc_beta=min(apc_beta, 0.02),
+        style_guidance_scale=float(style_strength),
+        style_apc_beta=apc_beta,
+        style_schedule=style_sched,
+        timeline_mix_schedule=timeline_sched,
+    )
+    return cfg, timeline_b
 
 
 def _format_abc_meta_badge(meta: dict[str, Any]) -> str:
@@ -246,13 +262,6 @@ class ACEFlashGuidedGenerator:
                         "tooltip": "Applies when score_adherence != 1.0: Full score adjusts chords + melody; Melody only locks chords.",
                     },
                 ),
-                "sampler_preset": (
-                    list(SAMPLER_PRESETS.keys()),
-                    {
-                        "default": "Clean & Expressive (Recommended)",
-                        "tooltip": "Controls vocal clarity, quiet-passage cleanliness, and phrasing.",
-                    },
-                ),
             },
             "optional": {
                 "abc": (
@@ -289,55 +298,14 @@ class ACEFlashGuidedGenerator:
         style_strength,
         score_adherence,
         score_adherence_mode,
-        sampler_preset,
         abc="",
         advanced_options=None,
     ):
         adv = dict(advanced_options or {})
-        preset_cfg = dict(SAMPLER_PRESETS[sampler_preset])
-        if adv.get("override_sampler"):
-            for k in _SAMPLER_OVERRIDE_KEYS:
-                if k in adv:
-                    preset_cfg[k] = adv[k]
-
-        style_sched = GuidanceScheduleConfig(
-            mode=adv.get("style_schedule", "constant"),
-            onset_seconds=float(adv.get("style_onset_seconds", 6.0)),
-            decay_end_seconds=float(adv.get("style_decay_end_seconds", 14.0)),
-            floor_ratio=float(adv.get("style_floor_ratio", 0.25)),
-        )
-        timeline_b = str(adv.get("timeline_caption_b", "") or "")
-        timeline_sched = (
-            GuidanceScheduleConfig(
-                mode="section_ramp",
-                ramp_start_seconds=float(adv.get("timeline_ramp_start", 12.0)),
-                ramp_end_seconds=float(adv.get("timeline_ramp_end", 20.0)),
-            )
-            if timeline_b.strip()
-            else None
-        )
-
-        apc_beta = float(adv.get("apc_beta", 0.05))
-        sampler_cfg = MusicalSamplerConfig(
-            temperature=float(preset_cfg["temperature"]),
-            adaptive_temp=bool(preset_cfg["adaptive_temp"]),
-            temp_min=float(preset_cfg["temp_min"]),
-            temp_max=float(preset_cfg["temp_max"]),
-            top_k=int(preset_cfg["top_k"]),
-            top_p=float(preset_cfg["top_p"]),
-            min_p=float(preset_cfg["min_p"]),
-            repetition_mode=str(preset_cfg["repetition_mode"]),
-            penalty_window=int(preset_cfg["penalty_window"]),
-            repetition_penalty=float(preset_cfg["repetition_penalty"]),
-            presence_penalty=float(preset_cfg["presence_penalty"]),
-            frequency_penalty=float(preset_cfg["frequency_penalty"]),
-            sustain_protect_prob=float(preset_cfg["sustain_protect_prob"]),
-            score_guidance_scale=float(score_adherence),
-            score_apc_beta=min(apc_beta, 0.02),
-            style_guidance_scale=float(style_strength),
-            style_apc_beta=apc_beta,
-            style_schedule=style_sched,
-            timeline_mix_schedule=timeline_sched,
+        sampler_cfg, timeline_b = _build_sampler_config(
+            adv,
+            style_strength=float(style_strength),
+            score_adherence=float(score_adherence),
         )
 
         score_contrast_mode = SCORE_MODE_MAP.get(score_adherence_mode, "full_vs_no_abc")
@@ -400,17 +368,17 @@ class ACEFlashAdvancedOptions:
                 "loop_depth": ("INT", {"default": 2, "min": 1, "max": 8}),
                 "kv_cache_mode": (["auto", "bf16_exact"], {"default": "auto"}),
                 "override_sampler": ("BOOLEAN", {"default": False}),
-                "repetition_mode": (["additive_capped", "motif_safe_antistall", "native_exp", "none"], {"default": "additive_capped"}),
+                "repetition_mode": (["native_exp", "additive_capped", "motif_safe_antistall", "none"], {"default": "native_exp"}),
                 "repetition_penalty": ("FLOAT", {"default": 1.2, "min": 1.0, "max": 2.0, "step": 0.01}),
                 "penalty_window": ("INT", {"default": 50, "min": 0, "max": 200}),
                 "presence_penalty": ("FLOAT", {"default": 0.25, "min": 0.0, "max": 3.0, "step": 0.05}),
                 "frequency_penalty": ("FLOAT", {"default": 0.12, "min": 0.0, "max": 1.5, "step": 0.02}),
                 "sustain_protect_prob": ("FLOAT", {"default": 0.65, "min": 0.0, "max": 1.0, "step": 0.05}),
                 "temperature": ("FLOAT", {"default": 1.0, "min": 0.0, "max": 2.0, "step": 0.05}),
-                "adaptive_temp": ("BOOLEAN", {"default": True}),
-                "temp_min": ("FLOAT", {"default": 0.82, "min": 0.1, "max": 1.5, "step": 0.05}),
+                "adaptive_temp": ("BOOLEAN", {"default": False}),
+                "temp_min": ("FLOAT", {"default": 0.80, "min": 0.1, "max": 1.5, "step": 0.05}),
                 "temp_max": ("FLOAT", {"default": 1.15, "min": 0.5, "max": 2.0, "step": 0.05}),
-                "min_p": ("FLOAT", {"default": 0.05, "min": 0.0, "max": 0.5, "step": 0.01}),
+                "min_p": ("FLOAT", {"default": 0.0, "min": 0.0, "max": 0.5, "step": 0.01}),
                 "top_k": ("INT", {"default": 100, "min": 0, "max": 2000}),
                 "top_p": ("FLOAT", {"default": 0.95, "min": 0.05, "max": 1.0, "step": 0.01}),
             },
@@ -431,7 +399,7 @@ class ACEFlashAdvancedOptions:
 
 
 class ACEFlashSaveTokenBundle:
-    """Save a Music Token Studio `.acetok.json` bundle inside ComfyUI/output without overwriting."""
+    """Save a Music Token Studio `.acetok.json` bundle (and optional `.acelat.safetensors` latent) inside ComfyUI/output."""
 
     @classmethod
     def INPUT_TYPES(cls):
@@ -440,7 +408,15 @@ class ACEFlashSaveTokenBundle:
                 "token_bundle": ("ACE_TOKEN_BUNDLE",),
                 "filename_prefix": ("STRING", {"default": "ace_tokens/take", "dynamicPrompts": False}),
                 "include_per_frame_telemetry": ("BOOLEAN", {"default": True}),
-            }
+            },
+            "optional": {
+                "latent": (
+                    "LATENT",
+                    {
+                        "tooltip": "Optional: connect KSampler's LATENT output to save a tiny .acelat.safetensors audio fingerprint so this take can be extended or repainted later.",
+                    },
+                ),
+            },
         }
 
     RETURN_TYPES = ("STRING",)
@@ -449,7 +425,7 @@ class ACEFlashSaveTokenBundle:
     OUTPUT_NODE = True
     CATEGORY = CATEGORY
 
-    def save(self, token_bundle, filename_prefix, include_per_frame_telemetry):
+    def save(self, token_bundle, filename_prefix, include_per_frame_telemetry, latent=None):
         import folder_paths
 
         bundle = validate_token_bundle(token_bundle)
@@ -471,8 +447,13 @@ class ACEFlashSaveTokenBundle:
                 break
             counter += 1
         save_bundle_json(bundle, path, include_series=bool(include_per_frame_telemetry))
+        saved_latent = False
+        if isinstance(latent, dict) and latent.get("samples") is not None:
+            save_companion_latent(latent["samples"], path)
+            saved_latent = True
         rel = path.relative_to(root).as_posix()
-        print(f"[ACE Token Lab] Saved token bundle: {path}")
+        suffix = " (+ audio fingerprint)" if saved_latent else ""
+        print(f"[ACE Token Lab] Saved token bundle{suffix}: {path}")
         return {"ui": {"text": [rel]}, "result": (rel,)}
 
 
@@ -507,8 +488,8 @@ class ACEFlashLoadTokenBundle:
             }
         }
 
-    RETURN_TYPES = ("ACE_TOKEN_BUNDLE", "FLOAT", "STRING", "STRING")
-    RETURN_NAMES = ("token_bundle", "seconds", "abc", "diagnostics")
+    RETURN_TYPES = ("ACE_TOKEN_BUNDLE", "FLOAT", "STRING", "STRING", "LATENT")
+    RETURN_NAMES = ("token_bundle", "seconds", "abc", "diagnostics", "latent")
     FUNCTION = "load"
     CATEGORY = CATEGORY
 
@@ -538,7 +519,9 @@ class ACEFlashLoadTokenBundle:
             path = (root / token_file).resolve()
             if path.is_relative_to(root) and path.is_file():
                 st = path.stat()
-                return f"{path}:{st.st_mtime_ns}:{st.st_size}"
+                lat_p = companion_latent_path(path)
+                lat_sig = f":{lat_p.stat().st_mtime_ns}:{lat_p.stat().st_size}" if lat_p.is_file() else ""
+                return f"{path}:{st.st_mtime_ns}:{st.st_size}{lat_sig}"
         except Exception:
             pass
         return float("nan")
@@ -557,7 +540,9 @@ class ACEFlashLoadTokenBundle:
             raise ValueError("Token bundle path must stay inside ComfyUI/output.")
         bundle = load_bundle_json(path)
         seconds = len(bundle["audio_codes"]) / float(FRAMES_PER_SECOND)
-        return bundle, seconds, bundle.get("abc", ""), format_diagnostics(bundle)
+        lat_tensor = load_companion_latent(path)
+        latent_out = {"samples": lat_tensor, "type": "audio"} if lat_tensor is not None else None
+        return bundle, seconds, bundle.get("abc", ""), format_diagnostics(bundle), latent_out
 
 
 class ACEFlashReconditionTokens:
@@ -632,6 +617,142 @@ class ACEFlashReconditionTokens:
             f"DiT negative caption: {negative_dit_caption.strip()[:120] or '(empty)'}"
         )
         return pos, neg, seconds, diag
+
+
+class ACEFlashSectionRepaint:
+    """Bit-locked Song Extension & Middle Section Rewrite for ACE Music V1 Flash."""
+
+    @classmethod
+    def INPUT_TYPES(cls):
+        return {
+            "required": {
+                "model": ("MODEL",),
+                "clip": ("CLIP",),
+                "token_bundle": ("ACE_TOKEN_BUNDLE",),
+                "source_latent": ("LATENT",),
+                "mode": (
+                    ["Extend song", "Rewrite middle"],
+                    {
+                        "default": "Extend song",
+                        "tooltip": "'Extend song' locks 0..start_seconds and extends out to end_seconds. 'Rewrite middle' locks both before start_seconds and after end_seconds.",
+                    },
+                ),
+                "start_seconds": (
+                    "FLOAT",
+                    {
+                        "default": 24.0,
+                        "min": 0.0,
+                        "max": 600.0,
+                        "step": 0.2,
+                        "tooltip": "Where the edit starts (seconds). Everything before this stays 100% locked. Tip: place cuts cleanly between vocal phrases.",
+                    },
+                ),
+                "end_seconds": (
+                    "FLOAT",
+                    {
+                        "default": 40.0,
+                        "min": 0.4,
+                        "max": 600.0,
+                        "step": 0.2,
+                        "tooltip": "Where the edit ends (seconds). In 'Extend song', this is the new total song length. In 'Rewrite middle', everything after this stays 100% locked.",
+                    },
+                ),
+                "lyrics": (
+                    "STRING",
+                    {
+                        "multiline": True,
+                        "default": "",
+                        "dynamicPrompts": False,
+                        "tooltip": "Full lyrics for the song (locked lines + your new/edited lines). Leave blank to reuse the take's lyrics, or click 'Load lyrics & caption from take'.",
+                    },
+                ),
+                "caption": (
+                    "STRING",
+                    {
+                        "multiline": True,
+                        "default": "",
+                        "dynamicPrompts": False,
+                        "tooltip": "Optional style description. Leave blank to reuse the take's exact caption (recommended for seamless voice & mix match).",
+                    },
+                ),
+                "negative_caption": (
+                    "STRING",
+                    {
+                        "multiline": True,
+                        "default": DEFAULT_NEG_CAPTION,
+                        "dynamicPrompts": False,
+                        "tooltip": "Optional traits to avoid (active when style_strength > 0).",
+                    },
+                ),
+                "seed": (
+                    "INT",
+                    {"default": 42, "min": 0, "max": 0xFFFFFFFFFFFFFFFF, "control_after_generate": True},
+                ),
+                "style_strength": (
+                    "FLOAT",
+                    {
+                        "default": 0.0,
+                        "min": 0.0,
+                        "max": 2.5,
+                        "step": 0.05,
+                        "tooltip": "0.0 = off (1x speed). Raise to 1.0–1.6 for stronger steering (~2x LM time).",
+                    },
+                ),
+            },
+            "optional": {
+                "advanced_options": (
+                    "ACE_ADVANCED_OPTIONS",
+                    {"tooltip": "Optional: connect ACE Flash · Advanced Options for expert overrides."},
+                ),
+            },
+        }
+
+    RETURN_TYPES = ("MODEL", "CONDITIONING", "CONDITIONING", "LATENT", "ACE_TOKEN_BUNDLE", "STRING")
+    RETURN_NAMES = ("model", "positive", "negative_aligned", "latent", "token_bundle", "diagnostics")
+    FUNCTION = "repaint"
+    CATEGORY = CATEGORY
+
+    def repaint(
+        self,
+        model,
+        clip,
+        token_bundle,
+        source_latent,
+        mode,
+        start_seconds,
+        end_seconds,
+        lyrics,
+        caption,
+        negative_caption,
+        seed,
+        style_strength,
+        advanced_options=None,
+    ):
+        adv = dict(advanced_options or {})
+        sampler_cfg, _ = _build_sampler_config(
+            adv,
+            style_strength=float(style_strength),
+            score_adherence=1.0,
+        )
+        patched_model, pos_cond, neg_cond, latent_out, new_bundle, diag = run_section_repaint_pipeline(
+            model,
+            clip,
+            token_bundle=token_bundle,
+            source_latent=source_latent,
+            mode=str(mode),
+            start_seconds=float(start_seconds),
+            end_seconds=float(end_seconds),
+            lyrics=str(lyrics or ""),
+            caption=str(caption or ""),
+            negative_caption=str(negative_caption or ""),
+            seed=int(seed),
+            sampler_cfg=sampler_cfg,
+            loop_depth=int(adv.get("loop_depth", 2)),
+            kv_cache_mode=str(adv.get("kv_cache_mode", "auto")),
+            dit_caption_override=str(adv.get("dit_caption_override", "") or ""),
+        )
+        print("[ACE Token Lab]\n" + diag)
+        return patched_model, pos_cond, neg_cond, latent_out, new_bundle, diag
 
 
 class ACEFlashLoadABCFile:
@@ -1049,6 +1170,20 @@ def _register_http_routes() -> None:
     async def list_tokens_route(_request):
         return web.json_response({"files": _list_saved_token_bundles()})
 
+    @server.routes.get("/ace_flash_token_lab/token_info")
+    async def token_info_route(request):
+        rel = (request.query.get("name") or "").strip()
+        if not rel or rel == "(none)":
+            return web.json_response({"badge": "", "has_latent": False, "seconds": 0.0, "lyrics": "", "caption": ""})
+        try:
+            root = Path(folder_paths.get_output_directory()).resolve()
+            path = (root / rel).resolve()
+            if not path.is_relative_to(root) or not path.is_file():
+                return web.json_response({"badge": "Take not found", "has_latent": False}, status=404)
+            return web.json_response(summarize_bundle_info(path))
+        except Exception as exc:
+            return web.json_response({"error": str(exc)}, status=500)
+
 
 _register_http_routes()
 
@@ -1062,6 +1197,7 @@ NODE_CLASS_MAPPINGS = {
     "ACEFlashSaveTokenBundle": ACEFlashSaveTokenBundle,
     "ACEFlashLoadTokenBundle": ACEFlashLoadTokenBundle,
     "ACEFlashReconditionTokens": ACEFlashReconditionTokens,
+    "ACEFlashSectionRepaint": ACEFlashSectionRepaint,
     "ACEFlashHissyfilter": ACEFlashHissyfilter,
 }
 
@@ -1074,5 +1210,6 @@ NODE_DISPLAY_NAME_MAPPINGS = {
     "ACEFlashSaveTokenBundle": "ACE Flash · Save Token Bundle",
     "ACEFlashLoadTokenBundle": "ACE Flash · Load Token Bundle",
     "ACEFlashReconditionTokens": "ACE Flash · Recondition Frozen Tokens (DiT)",
+    "ACEFlashSectionRepaint": "ACE Flash · Section Repaint / Extend",
     "ACEFlashHissyfilter": "ACE Flash · Hissyfilter (Post-Filter)",
 }

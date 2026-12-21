@@ -133,6 +133,70 @@ def load_bundle_json(path: str | Path) -> dict[str, Any]:
     return validate_token_bundle(data)
 
 
+def companion_latent_path(bundle_path: str | Path) -> Path:
+    """Return the companion `.acelat.safetensors` path for a `.acetok.json` bundle."""
+    p = Path(bundle_path)
+    name = p.name
+    if name.endswith(".acetok.json"):
+        return p.with_name(name[:-12] + ".acelat.safetensors")
+    return p.with_suffix(".acelat.safetensors")
+
+
+def save_companion_latent(latent_samples: torch.Tensor, bundle_path: str | Path) -> Path:
+    """Save the 128-ch audio latent tensor (`[1, 128, T]`, float32) next to a token bundle."""
+    from safetensors.torch import save_file
+
+    if not isinstance(latent_samples, torch.Tensor):
+        raise ValueError("Expected a PyTorch tensor for latent samples.")
+    t = latent_samples.detach().float().cpu()
+    if t.ndim == 2:
+        t = t.unsqueeze(0)
+    if t.ndim != 3 or t.shape[1] != 128 or t.shape[2] < 1:
+        raise ValueError(f"Expected ACE Flash latent of shape [B, 128, T], got {tuple(t.shape)}.")
+    t = t[:1].contiguous()
+    out_path = companion_latent_path(bundle_path)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    save_file({"samples": t}, str(out_path))
+    return out_path
+
+
+def load_companion_latent(bundle_path: str | Path) -> torch.Tensor | None:
+    """Load the companion `[1, 128, T]` float32 latent next to a token bundle, or None if absent."""
+    p = companion_latent_path(bundle_path)
+    if not p.is_file():
+        return None
+    from safetensors.torch import load_file
+
+    tensors = load_file(str(p), device="cpu")
+    samples = tensors.get("samples")
+    if samples is None or samples.ndim != 3 or samples.shape[1] != 128 or samples.shape[2] < 1:
+        raise ValueError(f"Corrupt or incompatible companion latent file: {p.name}")
+    return samples[:1].float().contiguous()
+
+
+def summarize_bundle_info(bundle_path: str | Path) -> dict[str, Any]:
+    """Return lightweight UI badge info + lyrics/caption for a saved `.acetok.json` take."""
+    bundle = load_bundle_json(bundle_path)
+    seconds = len(bundle["audio_codes"]) / float(FRAMES_PER_SECOND)
+    meta = bundle.get("meta") or {}
+    has_latent = companion_latent_path(bundle_path).is_file()
+
+    parts = [f"{seconds:.1f}s"]
+    if meta.get("bpm"):
+        parts.append(f"{meta['bpm']} BPM")
+    if meta.get("keyscale"):
+        parts.append(str(meta["keyscale"]))
+    parts.append("repaint-ready" if has_latent else "tokens only (no audio lock)")
+
+    return {
+        "seconds": round(seconds, 2),
+        "has_latent": has_latent,
+        "badge": " · ".join(parts),
+        "lyrics": str(bundle.get("lyrics") or ""),
+        "caption": str(bundle.get("lm_caption") or bundle.get("dit_caption") or ""),
+    }
+
+
 def slice_prefix_codes(bundle: dict[str, Any], split_seconds: float) -> tuple[list[int], int]:
     """Return exact prefix audio codes up to `split_seconds` (at 25 Hz)."""
     validate_token_bundle(bundle)

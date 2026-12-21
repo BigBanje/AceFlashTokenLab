@@ -15,12 +15,15 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from ACEFlashTokenLab.token_bundle import (
     codes_sha256,
+    companion_latent_path,
     format_diagnostics,
     load_bundle_json,
+    load_companion_latent,
     make_token_bundle,
     save_bundle_json,
+    save_companion_latent,
     slice_prefix_codes,
-    validate_token_bundle,
+    summarize_bundle_info,
 )
 
 
@@ -80,6 +83,35 @@ class TestTokenBundle(unittest.TestCase):
         self.assertIn("250 frames (10.00 s @ 25 Hz)", diag)
         self.assertIn("bf16_exact", diag)
         self.assertIn("score_PMI=+0.420", diag)
+
+    def test_companion_latent_roundtrip_and_summary(self):
+        bundle = self._sample_bundle()
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / "take_00001.acetok.json"
+            save_bundle_json(bundle, p)
+            self.assertEqual(companion_latent_path(p).name, "take_00001.acelat.safetensors")
+            self.assertIsNone(load_companion_latent(p))
+
+            info_no_lat = summarize_bundle_info(p)
+            self.assertFalse(info_no_lat["has_latent"])
+            self.assertIn("tokens only", info_no_lat["badge"])
+            self.assertEqual(info_no_lat["lyrics"], "[Instrumental]")
+
+            lat = torch.randn(1, 128, 250, dtype=torch.float32)
+            lat_path = save_companion_latent(lat, p)
+            self.assertTrue(lat_path.is_file())
+            loaded_lat = load_companion_latent(p)
+            self.assertIsNotNone(loaded_lat)
+            self.assertTrue(torch.equal(loaded_lat, lat))
+
+            info_with_lat = summarize_bundle_info(p)
+            self.assertTrue(info_with_lat["has_latent"])
+            self.assertIn("repaint-ready", info_with_lat["badge"])
+            self.assertIn("90 BPM", info_with_lat["badge"])
+            self.assertIn("D minor", info_with_lat["badge"])
+
+            with self.assertRaises(ValueError):
+                save_companion_latent(torch.randn(1, 64, 100), p)
 
 
 if __name__ == "__main__":
