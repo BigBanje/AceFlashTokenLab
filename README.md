@@ -10,11 +10,11 @@ Custom ComfyUI nodes for **ACE Music V1 Flash** — extend & repaint sections, s
 
 | Feature | Before (Stock ACE) | After (Token Lab) | Notes |
 | --- | --- | --- | --- |
-| **Style Steering** (`style_strength`) | https://github.com/user-attachments/assets/593db310-206e-43ec-98ab-354e3575cd6d | https://github.com/user-attachments/assets/ff3eb9f7-8352-4823-9e92-53a0bed4a233 | Same prompt & seed (`0.0` vs `1.3` + `negative: soft voice`) |
-| **`.abc` Score Control** (`score_adherence`) | https://github.com/user-attachments/assets/7b2af3cd-a7fa-41df-8c4e-3ca8aba54f73 | https://github.com/user-attachments/assets/c86b7efa-d76f-4131-b391-17858d4aba77 | *Flight of the Bumblebee*: stock `1.0` (drifts) vs `1.4` (faithful lock) |
-| **Extend Song** | https://github.com/user-attachments/assets/39549909-8d09-449f-b842-dbea03baae5f | https://github.com/user-attachments/assets/5fe762e9-cebd-4943-a4a0-2176bd6e2b5e | 15s string quartet locked → naturally transitions into solo piano *(After starts 10s in)* |
-| **Rewrite Middle** | https://github.com/user-attachments/assets/010aba30-e36e-4075-a1e7-2454ac3248e3 | https://github.com/user-attachments/assets/e81cbae9-8c97-4f49-87c3-211a85499af9 | Swapped `16.2s–31.2s` lyrics; intro & chorus locked bit-for-bit |
-| **Token Remix** (`3 - Token Remix`) | https://github.com/user-attachments/assets/e9d29004-13ff-4f62-a4b4-bf6536d1165a | https://github.com/user-attachments/assets/59a27258-66a8-42ee-8f2e-1c6b8f4f88e8 | Same exact song & lyrics *(25s–45s chorus)*; 7s KSampler reroll + `Hissyfilter 1.5` cleans grainy harmonies |
+| **Style Steering** (`style_strength`) | https://github.com/user-attachments/assets/f191c462-5c6f-48cc-9c11-43708fbfa2d6 | https://github.com/user-attachments/assets/9ce9a735-ea2c-4072-9cac-2102457a7c63 | Same prompt & seed (`0.0` vs `1.3` + `negative: soft voice`) |
+| **`.abc` Score Control** (`score_adherence`) | https://github.com/user-attachments/assets/acf79012-2942-4135-8412-92b45f44c4ea | https://github.com/user-attachments/assets/2405e6ba-f3c2-44b1-a0ea-4495362658c3 | *Flight of the Bumblebee*: stock `1.0` (drifts) vs `1.4` (faithful lock) |
+| **Extend Song** | https://github.com/user-attachments/assets/073c3206-e81f-4955-ba59-0e709e38ed7c | https://github.com/user-attachments/assets/1a26fb63-9fc1-4d24-a787-52643dfbfba8 | 15s string quartet locked → naturally transitions into solo piano *(After starts 10s in)* |
+| **Rewrite Middle** | https://github.com/user-attachments/assets/61196dbb-9a2e-40b1-bb54-36b40a5b91d6 | https://github.com/user-attachments/assets/1260c289-c26b-4b79-a37a-84671a51d726 | Swapped `16.2s–31.2s` lyrics; intro & chorus locked bit-for-bit |
+| **Token Remix** (`3 - Token Remix`) | https://github.com/user-attachments/assets/c2786f83-05a2-41ae-aae7-c4f2ddd96be1 | https://github.com/user-attachments/assets/cee95fd5-6fa1-4d8c-ab69-5319c4a99d51 | Same exact song & lyrics *(25s–45s chorus)*; 7s KSampler reroll + `Hissyfilter 1.5` cleans grainy harmonies |
 
 ---
 
