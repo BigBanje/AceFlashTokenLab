@@ -10,13 +10,11 @@ Custom ComfyUI nodes for **ACE Music V1 Flash** — extend & repaint sections, s
 
 | Feature | Before (Stock ACE) | After (Token Lab) | Notes |
 | --- | --- | --- | --- |
-| **Style Steering** (`style_strength`) | https://github.com/user-attachments/assets/593db310-206e-43ec-98ab-354e3575cd6d | https://github.com/user-attachments/assets/ff3eb9f7-8352-4823-9e92-53a0bed4a233
-| Same prompt & seed (`0.0` vs `1.3` + `negative: soft voice`) |
+| **Style Steering** (`style_strength`) | https://github.com/user-attachments/assets/593db310-206e-43ec-98ab-354e3575cd6d | https://github.com/user-attachments/assets/ff3eb9f7-8352-4823-9e92-53a0bed4a233 | Same prompt & seed (`0.0` vs `1.3` + `negative: soft voice`) |
 | **`.abc` Score Control** (`score_adherence`) | https://github.com/user-attachments/assets/7b2af3cd-a7fa-41df-8c4e-3ca8aba54f73 | https://github.com/user-attachments/assets/c86b7efa-d76f-4131-b391-17858d4aba77 | *Flight of the Bumblebee*: stock `1.0` (drifts) vs `1.4` (faithful lock) |
-| **Extend Song** | https://github.com/user-attachments/assets/39549909-8d09-449f-b842-dbea03baae5f | https://github.com/user-attachments/assets/5fe762e9-cebd-4943-a4a0-2176bd6e2b5e | 15s string quartet locked → naturally transitions into solo piano |
+| **Extend Song** | https://github.com/user-attachments/assets/39549909-8d09-449f-b842-dbea03baae5f | https://github.com/user-attachments/assets/5fe762e9-cebd-4943-a4a0-2176bd6e2b5e | 15s string quartet locked → naturally transitions into solo piano *(After starts 10s in)* |
 | **Rewrite Middle** | https://github.com/user-attachments/assets/010aba30-e36e-4075-a1e7-2454ac3248e3 | https://github.com/user-attachments/assets/e81cbae9-8c97-4f49-87c3-211a85499af9 | Swapped `16.2s–31.2s` lyrics; intro & chorus locked bit-for-bit |
-| **Token Remix** (`3 - Token Remix`) | https://github.com/user-attachments/assets/e9d29004-13ff-4f62-a4b4-bf6536d1165a | https://github.com/user-attachments/assets/59a27258-66a8-42ee-8f2e-1c6b8f4f88e8 | Same exact song & lyrics; 7s KSampler reroll + `Hissyfilter 1.5` cleans grainy harmonies |
-| **Audio Cleanup** (`Hissyfilter`) | https://github.com/user-attachments/assets/a5f90884-8f3e-4c53-b2e3-b13f9834eb6e | https://github.com/user-attachments/assets/50b6b942-4d05-41b9-89db-6f5aafc1c292 | Raw decoder (`0.0`) vs optional 48 kHz post-filter (`1.5`) |
+| **Token Remix** (`3 - Token Remix`) | https://github.com/user-attachments/assets/e9d29004-13ff-4f62-a4b4-bf6536d1165a | https://github.com/user-attachments/assets/59a27258-66a8-42ee-8f2e-1c6b8f4f88e8 | Same exact song & lyrics *(25s–45s chorus)*; 7s KSampler reroll + `Hissyfilter 1.5` cleans grainy harmonies |
 
 ---
 
