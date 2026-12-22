@@ -11,13 +11,18 @@ from datetime import datetime, timezone
 import hashlib
 import json
 from pathlib import Path
+import struct
 from typing import Any
+import zlib
 
 import torch
 
 from .sampler_core import FRAMES_PER_SECOND
 
 BUNDLE_SCHEMA_VERSION = "1.0.0"
+FLAC_APP_ID = b"ACET"
+FLAC_PAYLOAD_MAGIC = b"AT01"
+FLAC_MAX_BLOCK_BYTES = (1 << 24) - 1  # RFC 9639 24-bit metadata block length limit (~16 MB)
 
 
 def codes_sha256(codes: list[int] | torch.Tensor) -> str:
@@ -175,11 +180,20 @@ def load_companion_latent(bundle_path: str | Path) -> torch.Tensor | None:
 
 
 def summarize_bundle_info(bundle_path: str | Path) -> dict[str, Any]:
-    """Return lightweight UI badge info + lyrics/caption for a saved `.acetok.json` take."""
-    bundle = load_bundle_json(bundle_path)
+    """Return lightweight UI badge info + lyrics/caption for a saved `.acetok.json` or `.flac` take."""
+    p = Path(bundle_path)
+    if p.suffix.lower() == ".flac":
+        bundle, has_latent = extract_take_from_flac(p, load_latent=False)
+    else:
+        bundle = load_bundle_json(p)
+        has_latent = companion_latent_path(p).is_file()
+    return summarize_bundle_dict(bundle, has_latent=bool(has_latent))
+
+
+def summarize_bundle_dict(bundle: dict[str, Any], *, has_latent: bool) -> dict[str, Any]:
+    """Build UI badge, lyrics/caption, and importable generation_settings from any validated bundle."""
     seconds = len(bundle["audio_codes"]) / float(FRAMES_PER_SECOND)
     meta = bundle.get("meta") or {}
-    has_latent = companion_latent_path(bundle_path).is_file()
 
     parts = [f"{seconds:.1f}s"]
     if meta.get("bpm"):
@@ -190,11 +204,269 @@ def summarize_bundle_info(bundle_path: str | Path) -> dict[str, Any]:
 
     return {
         "seconds": round(seconds, 2),
-        "has_latent": has_latent,
+        "has_latent": bool(has_latent),
+        "used_abc": bool(bundle.get("use_abc") and str(bundle.get("abc") or "").strip()),
         "badge": " · ".join(parts),
         "lyrics": str(bundle.get("lyrics") or ""),
         "caption": str(bundle.get("lm_caption") or bundle.get("dit_caption") or ""),
+        "generation_settings": extract_generation_settings(bundle),
     }
+
+
+def extract_generation_settings(bundle: dict[str, Any]) -> dict[str, Any]:
+    """Extract ACEFlashGuidedGenerator widget settings from a token bundle (with fallback for older takes)."""
+    extra = bundle.get("extra") if isinstance(bundle.get("extra"), dict) else {}
+    saved = extra.get("generation_settings") if isinstance(extra.get("generation_settings"), dict) else {}
+    sc = bundle.get("sampler_config") if isinstance(bundle.get("sampler_config"), dict) else {}
+    meta = bundle.get("meta") if isinstance(bundle.get("meta"), dict) else {}
+
+    def _time_sig_label(raw: Any) -> str:
+        s = str(raw or "").strip()
+        if not s or s.lower() == "auto":
+            return "Auto"
+        if "/" in s:
+            return s
+        return f"{s}/4" if s.isdigit() else "Auto"
+
+    def _lang_label(raw: Any) -> str:
+        s = str(raw or "").strip()
+        if not s or s.lower() == "auto":
+            return "Auto"
+        if s.lower() == "zxx":
+            return "zxx (Instrumental)"
+        return s
+
+    mode_raw = str(saved.get("score_adherence_mode") or "")
+    if not mode_raw:
+        scm = str(sc.get("score_contrast_mode") or "")
+        mode_raw = "Melody only (lock chords)" if scm == "full_vs_chords_only" else "Full score"
+
+    return {
+        "caption": str(saved.get("caption", bundle.get("lm_caption") or bundle.get("dit_caption") or "")),
+        "negative_caption": str(saved.get("negative_caption", sc.get("negative_caption") or "")),
+        "lyrics": str(saved.get("lyrics", bundle.get("lyrics") or "")),
+        "duration": float(saved.get("duration", bundle.get("requested_duration") or 0.0)),
+        "bpm": int(saved.get("bpm", meta.get("bpm") or 0) or 0),
+        "key": str(saved.get("key", meta.get("keyscale") or "Auto") or "Auto"),
+        "time_signature": _time_sig_label(saved.get("time_signature", meta.get("timesignature") or "Auto")),
+        "language": _lang_label(saved.get("language", meta.get("language") or "Auto")),
+        "seed": int(saved.get("seed", bundle.get("seed") or 42)),
+        "style_strength": float(saved.get("style_strength", sc.get("style_guidance_scale") or 0.0)),
+        "score_adherence": float(saved.get("score_adherence", sc.get("score_guidance_scale", 1.0))),
+        "score_adherence_mode": mode_raw,
+    }
+
+
+def _pack_acet_payload(bundle: dict[str, Any], latent_samples: torch.Tensor | None = None) -> bytes:
+    """Serialize validated token bundle + optional [1, 128, T] latent into a compact ACET binary payload."""
+    clean = dict(validate_token_bundle(bundle))
+    # Omit bulky per-frame float series inside audio files; summary stats + exact codes stay intact.
+    clean["telemetry_series"] = {}
+    json_z = zlib.compress(json.dumps(clean, ensure_ascii=False, separators=(",", ":")).encode("utf-8"), level=6)
+
+    dtype_code = 0
+    num_frames = 0
+    channels = 0
+    lat_z = b""
+    if latent_samples is not None:
+        if not isinstance(latent_samples, torch.Tensor):
+            raise ValueError("Expected a PyTorch tensor for latent samples.")
+        t = latent_samples.detach().float().cpu()
+        if t.ndim == 2:
+            t = t.unsqueeze(0)
+        if t.ndim != 3 or t.shape[1] != 128 or t.shape[2] < 1:
+            raise ValueError(f"Expected ACE Flash latent of shape [B, 128, T], got {tuple(t.shape)}.")
+        t = t[:1].contiguous()
+        channels = int(t.shape[1])
+        num_frames = int(t.shape[2])
+        # Prefer bit-exact float32; fall back to float16 only for very long songs approaching FLAC's 16 MB block cap.
+        dtype_code = 1
+        lat_z = zlib.compress(t.numpy().astype("<f4", copy=False).tobytes(), level=1)
+        header_overhead = 4 + 4 + 4 + len(json_z) + 4 + 1 + 4 + 2
+        if header_overhead + len(lat_z) > FLAC_MAX_BLOCK_BYTES:
+            dtype_code = 2
+            lat_z = zlib.compress(t.numpy().astype("<f2", copy=False).tobytes(), level=6)
+        if header_overhead + len(lat_z) > FLAC_MAX_BLOCK_BYTES:
+            raise ValueError("Song latent exceeds FLAC 16 MB metadata block limit.")
+
+    return (
+        FLAC_APP_ID
+        + FLAC_PAYLOAD_MAGIC
+        + struct.pack(">I", len(json_z))
+        + json_z
+        + struct.pack(">IBIH", len(lat_z), dtype_code, num_frames, channels)
+        + lat_z
+    )
+
+
+def _unpack_acet_payload(payload: bytes, *, load_latent: bool = True) -> tuple[dict[str, Any], torch.Tensor | None | bool]:
+    """Unpack an ACET APPLICATION block. When `load_latent=False`, returns `(bundle, has_latent_bool)` without decompressing latent."""
+    if len(payload) < 12 or payload[:4] != FLAC_APP_ID or payload[4:8] != FLAC_PAYLOAD_MAGIC:
+        raise ValueError("Unsupported or corrupt ACE Flash embedded take metadata.")
+    pos = 8
+    (json_zlen,) = struct.unpack_from(">I", payload, pos)
+    pos += 4
+    if pos + json_zlen + 11 > len(payload):
+        raise ValueError("Truncated ACE Flash metadata block.")
+    bundle = validate_token_bundle(json.loads(zlib.decompress(payload[pos : pos + json_zlen]).decode("utf-8")))
+    pos += json_zlen
+
+    lat_zlen, dtype_code, num_frames, channels = struct.unpack_from(">IBIH", payload, pos)
+    pos += 11
+    has_latent = lat_zlen > 0 and dtype_code in (1, 2) and num_frames > 0 and channels == 128
+    if not load_latent:
+        return bundle, has_latent
+    if not has_latent:
+        return bundle, None
+    if pos + lat_zlen > len(payload):
+        raise ValueError("Truncated ACE Flash latent inside FLAC metadata.")
+
+    import numpy as np
+
+    raw_lat = zlib.decompress(payload[pos : pos + lat_zlen])
+    np_dtype = "<f4" if dtype_code == 1 else "<f2"
+    arr = np.frombuffer(raw_lat, dtype=np_dtype).reshape(1, channels, num_frames).astype(np.float32, copy=True)
+    return bundle, torch.from_numpy(arr).contiguous()
+
+
+def embed_take_in_flac_bytes(
+    flac_bytes: bytes,
+    bundle: dict[str, Any],
+    latent_samples: torch.Tensor | None = None,
+) -> bytes:
+    """Insert a standard RFC 9639 FLAC APPLICATION (`ACET`) metadata block without altering audio frames."""
+    if len(flac_bytes) < 4 or flac_bytes[:4] != b"fLaC":
+        raise ValueError("Input bytes are not a valid FLAC stream.")
+
+    pos = 4
+    kept_blocks: list[tuple[int, bytes]] = []
+    while True:
+        if pos + 4 > len(flac_bytes):
+            raise ValueError("Unexpected EOF while parsing FLAC metadata blocks.")
+        b0 = flac_bytes[pos]
+        is_last = bool(b0 & 0x80)
+        btype = b0 & 0x7F
+        blen = int.from_bytes(flac_bytes[pos + 1 : pos + 4], "big")
+        pos += 4
+        if pos + blen > len(flac_bytes):
+            raise ValueError("Corrupt FLAC metadata block length.")
+        body = flac_bytes[pos : pos + blen]
+        pos += blen
+        # Strip any prior ACET block so re-embedding never duplicates payloads.
+        if not (btype == 2 and body[:4] == FLAC_APP_ID):
+            kept_blocks.append((btype, body))
+        if is_last:
+            break
+
+    audio_frames = flac_bytes[pos:]
+    acet_body = _pack_acet_payload(bundle, latent_samples)
+    kept_blocks.append((2, acet_body))
+
+    out = bytearray(b"fLaC")
+    last_idx = len(kept_blocks) - 1
+    for idx, (btype, body) in enumerate(kept_blocks):
+        if len(body) > FLAC_MAX_BLOCK_BYTES:
+            raise ValueError(f"FLAC metadata block type {btype} exceeds 16 MB limit.")
+        flag = 0x80 if idx == last_idx else 0x00
+        out.append(flag | (btype & 0x7F))
+        out.extend(len(body).to_bytes(3, "big"))
+        out.extend(body)
+    out.extend(audio_frames)
+    return bytes(out)
+
+
+def _read_acet_block_from_stream(stream) -> bytes | None:
+    """Scan ONLY the FLAC header blocks (never reading audio frames) to find the `ACET` APPLICATION block."""
+    if stream.read(4) != b"fLaC":
+        return None
+    while True:
+        hdr = stream.read(4)
+        if len(hdr) < 4:
+            return None
+        is_last = bool(hdr[0] & 0x80)
+        btype = hdr[0] & 0x7F
+        blen = int.from_bytes(hdr[1:4], "big")
+        if btype == 2 and blen >= 12:
+            head = stream.read(4)
+            if head == FLAC_APP_ID:
+                rest = stream.read(blen - 4)
+                return head + rest if len(rest) == blen - 4 else None
+            stream.seek(blen - len(head), 1)
+        else:
+            stream.seek(blen, 1)
+        if is_last:
+            return None
+
+
+def flac_has_embedded_take(path: str | Path) -> bool:
+    """Fast header-only check (<0.2 ms): True if a `.flac` file contains an ACE Flash `ACET` take."""
+    try:
+        with Path(path).open("rb") as f:
+            if f.read(4) != b"fLaC":
+                return False
+            while True:
+                hdr = f.read(4)
+                if len(hdr) < 4:
+                    return False
+                is_last = bool(hdr[0] & 0x80)
+                btype = hdr[0] & 0x7F
+                blen = int.from_bytes(hdr[1:4], "big")
+                if btype == 2 and blen >= 12:
+                    if f.read(4) == FLAC_APP_ID:
+                        return True
+                    f.seek(blen - 4, 1)
+                else:
+                    f.seek(blen, 1)
+                if is_last:
+                    return False
+    except Exception:
+        return False
+
+
+def extract_take_from_flac_bytes(
+    flac_bytes: bytes,
+    *,
+    load_latent: bool = True,
+) -> tuple[dict[str, Any], torch.Tensor | None | bool]:
+    """Extract embedded ACE Flash take from raw FLAC bytes."""
+    import io
+
+    block = _read_acet_block_from_stream(io.BytesIO(flac_bytes))
+    if block is None:
+        raise ValueError(
+            "This .flac file does not contain embedded ACE Flash take metadata. "
+            "Save songs with 'ACE Flash · Save Song (FLAC)' to embed tokens and settings."
+        )
+    return _unpack_acet_payload(block, load_latent=load_latent)
+
+
+def extract_take_from_flac(
+    path: str | Path,
+    *,
+    load_latent: bool = True,
+) -> tuple[dict[str, Any], torch.Tensor | None | bool]:
+    """Extract embedded ACE Flash take from a `.flac` file without reading the audio stream."""
+    p = Path(path)
+    if not p.is_file():
+        raise FileNotFoundError(f"Song file not found: {p}")
+    with p.open("rb") as f:
+        block = _read_acet_block_from_stream(f)
+    if block is None:
+        raise ValueError(
+            f"'{p.name}' does not contain embedded ACE Flash take metadata. "
+            "Save songs with 'ACE Flash · Save Song (FLAC)' to embed tokens and settings."
+        )
+    return _unpack_acet_payload(block, load_latent=load_latent)
+
+
+def load_any_take(path: str | Path) -> tuple[dict[str, Any], torch.Tensor | None]:
+    """Load `(token_bundle, latent_or_None)` from either an embedded `.flac` song or a legacy `.acetok.json`."""
+    p = Path(path)
+    if p.suffix.lower() == ".flac":
+        bundle, lat = extract_take_from_flac(p, load_latent=True)
+        return bundle, lat if isinstance(lat, torch.Tensor) else None
+    bundle = load_bundle_json(p)
+    return bundle, load_companion_latent(p)
 
 
 def slice_prefix_codes(bundle: dict[str, Any], split_seconds: float) -> tuple[list[int], int]:

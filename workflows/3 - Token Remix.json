@@ -22,7 +22,7 @@
       "id": 2,
       "type": "ACEFlashLoadTokenBundle",
       "pos": [40, 240],
-      "size": [360, 155],
+      "size": [360, 185],
       "flags": {},
       "order": 1,
       "mode": 0,
@@ -152,14 +152,14 @@
     {
       "id": 8,
       "type": "Note",
-      "pos": [40, 415],
-      "size": [360, 215],
+      "pos": [40, 455],
+      "size": [360, 225],
       "flags": {},
       "order": 8,
       "mode": 0,
       "properties": {"text": ""},
       "widgets_values": [
-        "Token Remix Guide\n\n1. Make a song in '1 - Music Generator.json' (saves a .acetok.json file automatically).\n2. Click 'Refresh takes (newest first)' on 'Load Token Bundle' and pick your take.\n3. Change 'dit_caption_override' to describe a new recording/mix vibe and click Queue.\n4. Tip: If cfg = 1.0 feels too subtle, try raising KSampler cfg to 1.5 – 1.8 (experimental)."
+        "Token Remix Guide\n\n1. Make a song in '1 - Music Generator.json' (embeds its tokens right inside the saved .flac song).\n2. Click 'Upload song (.flac)' (or 'Refresh songs') on 'Load Song / Take' and pick the exact song you want to remix.\n3. Change 'dit_caption_override' to describe a new recording/mix vibe and click Queue.\n4. Tip: If cfg = 1.0 feels too subtle, try raising KSampler cfg to 1.5 – 1.8 (experimental)."
       ],
       "color": "#232",
       "bgcolor": "#353"

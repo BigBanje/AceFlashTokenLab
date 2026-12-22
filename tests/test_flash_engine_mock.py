@@ -260,6 +260,29 @@ class TestFlashEngineMock(unittest.TestCase):
         self.assertIn('keyscale: "D minor"', rewritten)
         self.assertNotIn("Smoky jazz", rewritten)
 
+        # Multi-line YAML caption (e.g. folded/wrapped long plan caption) must be replaced cleanly.
+        multiline_plan = (
+            "<think>\n"
+            "bpm: 130\n"
+            "caption: >-\n"
+            "  A lush acoustic ballad.\n"
+            "  The arrangement features multiple vocal harmonies.\n"
+            "duration: 30\n"
+            'keyscale: "D minor"\n'
+            "</think>"
+        )
+        rewritten_ml = rewrite_plan_caption(multiline_plan, "Bright piano")
+        self.assertNotIn("The arrangement features", rewritten_ml)
+        self.assertIn('caption: "Bright piano"', rewritten_ml)
+        self.assertIn("bpm: 130", rewritten_ml)
+        self.assertIn("duration: 30", rewritten_ml)
+        import yaml
+
+        parsed = yaml.safe_load(rewritten_ml.removeprefix("<think>").removesuffix("</think>").strip())
+        self.assertEqual(parsed["bpm"], 130)
+        self.assertEqual(parsed["caption"], "Bright piano")
+        self.assertEqual(parsed["duration"], 30)
+
     def test_shipped_workflows_are_valid_json_and_links_resolve(self):
         wf_dir = Path(__file__).resolve().parents[1] / "workflows"
         workflow_names = (
@@ -292,6 +315,7 @@ class TestFlashEngineMock(unittest.TestCase):
             "ACEFlashLoadABCFile",
             "ACEFlashABCTools",
             "ACEFlashSaveABCFile",
+            "ACEFlashSaveSong",
             "ACEFlashSaveTokenBundle",
             "ACEFlashLoadTokenBundle",
             "ACEFlashReconditionTokens",
@@ -502,11 +526,26 @@ class TestFlashEngineMock(unittest.TestCase):
         from ACEFlashTokenLab.token_bundle import make_token_bundle, save_bundle_json
 
         with tempfile.TemporaryDirectory() as tmp:
-            fake_fp = types.SimpleNamespace(get_output_directory=lambda: tmp)
+            in_dir = Path(tmp) / "input"
+            out_dir = Path(tmp) / "output"
+            in_dir.mkdir()
+            out_dir.mkdir()
+
+            def _fake_save_image_path(prefix, output_dir, *_args, **_kwargs):
+                p = Path(prefix)
+                sub = p.parent.as_posix() if str(p.parent) != "." else ""
+                folder = Path(output_dir) / sub if sub else Path(output_dir)
+                return str(folder), p.name, 1, sub, prefix
+
+            fake_fp = types.SimpleNamespace(
+                get_output_directory=lambda: str(out_dir),
+                get_input_directory=lambda: str(in_dir),
+                get_save_image_path=_fake_save_image_path,
+            )
             old_fp = sys.modules.get("folder_paths")
             sys.modules["folder_paths"] = fake_fp
             try:
-                tok_dir = Path(tmp) / "ace_tokens"
+                tok_dir = out_dir / "ace_tokens"
                 b1 = make_token_bundle(
                     codes=[10, 20, 30], lm_caption="a", dit_caption="a", lyrics="", plan="", meta={},
                     abc="", use_abc=False, requested_duration=1.0, seed=1, loop_depth=2,
@@ -528,9 +567,27 @@ class TestFlashEngineMock(unittest.TestCase):
                 self.assertAlmostEqual(secs, 3 / 25.0, places=4)
                 self.assertIsNone(lat)
 
-                # Save a new take WITH companion latent and verify exact bit-for-bit reload.
-                save_cls = pkg.NODE_CLASS_MAPPINGS["ACEFlashSaveTokenBundle"]
+                # Save a self-contained FLAC via ACEFlashSaveSong and verify exact reload via Load Song / Take!
+                save_song_cls = pkg.NODE_CLASS_MAPPINGS["ACEFlashSaveSong"]
                 src_lat = torch.randn(1, 128, 3, dtype=torch.float32)
+                fake_audio = {"waveform": torch.zeros(1, 2, 4800, dtype=torch.float32), "sample_rate": 48000}
+                song_res = save_song_cls().save_song(
+                    fake_audio, b1, "audio/test_song", latent={"samples": src_lat}, prompt={"1": {}}
+                )
+                saved_flac_rel = song_res["result"][1]
+                self.assertTrue(saved_flac_rel.endswith(".flac"))
+                self.assertEqual(song_res["ui"]["audio"][0]["type"], "output")
+
+                choices2 = cls.INPUT_TYPES()["required"]["token_file"][0]
+                self.assertEqual(choices2[0], saved_flac_rel)
+                loaded_f, secs_f, _, _, lat_f = cls().load(saved_flac_rel)
+                self.assertEqual(loaded_f["audio_codes"], [10, 20, 30])
+                self.assertAlmostEqual(secs_f, 3 / 25.0, places=4)
+                self.assertIsNotNone(lat_f)
+                self.assertTrue(torch.equal(lat_f["samples"], src_lat))
+
+                # Legacy Save Token Bundle with companion latent must also still round-trip cleanly.
+                save_cls = pkg.NODE_CLASS_MAPPINGS["ACEFlashSaveTokenBundle"]
                 saved_rel = save_cls().save(b1, "ace_tokens/with_lat", False, latent={"samples": src_lat})["result"][0]
                 loaded2, secs2, _, _, lat2 = cls().load(saved_rel)
                 self.assertEqual(loaded2["audio_codes"], [10, 20, 30])

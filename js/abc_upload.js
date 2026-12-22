@@ -4,6 +4,103 @@ import { api } from "../../scripts/api.js";
 app.registerExtension({
     name: "ACEFlashTokenLab.UI",
     async beforeRegisterNodeDef(nodeType, nodeData) {
+        if (nodeData.name === "ACEFlashGuidedGenerator") {
+            const onNodeCreated = nodeType.prototype.onNodeCreated;
+            nodeType.prototype.onNodeCreated = function () {
+                const result = onNodeCreated ? onNodeCreated.apply(this, arguments) : undefined;
+
+                const statusWidget = {
+                    name: "imported_song_status",
+                    type: "ACE_IMPORT_STATUS",
+                    value: "",
+                    serialize: false,
+                    options: { serialize: false },
+                    computeSize: () => [0, 20],
+                    draw(ctx, node, width, y, height) {
+                        if (!this.value) return;
+                        ctx.save();
+                        ctx.font = "11px sans-serif";
+                        ctx.fillStyle = "#9fd8a6";
+                        ctx.textBaseline = "middle";
+                        ctx.fillText(this.value, 14, y + height * 0.5, Math.max(40, width - 28));
+                        ctx.restore();
+                    },
+                };
+
+                const fileInput = document.createElement("input");
+                fileInput.type = "file";
+                fileInput.accept = ".flac,.json,audio/flac,application/json";
+                fileInput.style.display = "none";
+                document.body.appendChild(fileInput);
+
+                fileInput.addEventListener("change", async () => {
+                    const file = fileInput.files?.[0];
+                    if (!file) return;
+                    try {
+                        const body = new FormData();
+                        body.append("file", file, file.name);
+                        const resp = await api.fetchApi("/ace_flash_token_lab/inspect_song_settings", {
+                            method: "POST",
+                            body,
+                        });
+                        const data = await resp.json();
+                        if (!resp.ok) throw new Error(data?.error || `Import failed (${resp.status})`);
+                        const gs = data.generation_settings || {};
+
+                        const setWidget = (name, val) => {
+                            if (val === undefined || val === null) return;
+                            const w = this.widgets?.find((x) => x.name === name);
+                            if (!w) return;
+                            if (Array.isArray(w.options?.values) && !w.options.values.includes(val)) {
+                                return;
+                            }
+                            w.value = val;
+                            w.callback?.(val);
+                        };
+
+                        setWidget("caption", gs.caption);
+                        setWidget("negative_caption", gs.negative_caption);
+                        setWidget("lyrics", gs.lyrics);
+                        setWidget("duration", gs.duration);
+                        setWidget("bpm", gs.bpm);
+                        setWidget("key", gs.key);
+                        setWidget("time_signature", gs.time_signature);
+                        setWidget("language", gs.language);
+                        setWidget("seed", gs.seed);
+                        setWidget("style_strength", gs.style_strength);
+                        setWidget("score_adherence", gs.score_adherence);
+                        setWidget("score_adherence_mode", gs.score_adherence_mode);
+
+                        const parts = [`Imported ${data.filename || file.name}`];
+                        if (gs.seed !== undefined) parts.push(`seed ${gs.seed}`);
+                        if (Number(gs.style_strength) > 0) parts.push(`style ${gs.style_strength}`);
+                        if (data.badge) parts.push(data.badge.replace(/ · (repaint-ready|tokens only.*)$/, ""));
+                        if (data.used_abc) parts.push("used .abc");
+                        statusWidget.value = parts.join(" · ");
+                        app.graph.setDirtyCanvas(true, true);
+                    } catch (err) {
+                        alert("Could not import settings from song: " + (err?.message || err));
+                    } finally {
+                        fileInput.value = "";
+                    }
+                });
+
+                const importBtn = this.addWidget("button", "Import settings from song (.flac)", null, () =>
+                    fileInput.click()
+                );
+                importBtn.serialize = false;
+                this.addCustomWidget(statusWidget);
+
+                const origRemoved = this.onRemoved;
+                this.onRemoved = function () {
+                    fileInput.remove();
+                    return origRemoved ? origRemoved.apply(this, arguments) : undefined;
+                };
+                return result;
+            };
+            return;
+        }
+
         if (nodeData.name === "ACEFlashLoadTokenBundle") {
             const onNodeCreated = nodeType.prototype.onNodeCreated;
             nodeType.prototype.onNodeCreated = function () {
@@ -20,7 +117,7 @@ app.registerExtension({
                     options: { serialize: false },
                     computeSize: () => [0, 22],
                     draw(ctx, node, width, y, height) {
-                        const text = this.value || "No take selected (generate in Music Generator first)";
+                        const text = this.value || "No song selected (pick one above or upload a .flac)";
                         ctx.save();
                         ctx.font = "11px sans-serif";
                         ctx.fillStyle = !this.value ? "#888" : this.hasLatent ? "#9fd8a6" : "#e5c07b";
@@ -76,7 +173,45 @@ app.registerExtension({
                     }
                 };
 
-                const btn = this.addWidget("button", "Refresh takes (newest first)", null, () => {
+                const songInput = document.createElement("input");
+                songInput.type = "file";
+                songInput.accept = ".flac,.json,audio/flac,application/json";
+                songInput.style.display = "none";
+                document.body.appendChild(songInput);
+
+                songInput.addEventListener("change", async () => {
+                    const file = songInput.files?.[0];
+                    if (!file) return;
+                    try {
+                        const body = new FormData();
+                        body.append("file", file, file.name);
+                        const resp = await api.fetchApi("/ace_flash_token_lab/upload_song", {
+                            method: "POST",
+                            body,
+                        });
+                        const data = await resp.json();
+                        if (!resp.ok) throw new Error(data?.error || `Upload failed (${resp.status})`);
+                        const uploadedName = data.name;
+                        if (Array.isArray(fileWidget.options?.values)) {
+                            const cleanVals = fileWidget.options.values.filter((v) => v !== "(none)" && v !== uploadedName);
+                            fileWidget.options.values = [uploadedName, ...cleanVals];
+                        }
+                        fileWidget.value = uploadedName;
+                        infoWidget.value = data.badge || "";
+                        infoWidget.hasLatent = Boolean(data.has_latent);
+                        if (origCallback) origCallback.call(fileWidget, uploadedName);
+                        app.graph.setDirtyCanvas(true, true);
+                    } catch (err) {
+                        alert("Could not upload song take: " + (err?.message || err));
+                    } finally {
+                        songInput.value = "";
+                    }
+                });
+
+                const uploadBtn = this.addWidget("button", "Upload song (.flac)", null, () => songInput.click());
+                uploadBtn.serialize = false;
+
+                const btn = this.addWidget("button", "Refresh songs (newest first)", null, () => {
                     refreshTakes(true);
                 });
                 btn.serialize = false;
@@ -87,6 +222,11 @@ app.registerExtension({
                     const r = origConfigure ? origConfigure.apply(this, arguments) : undefined;
                     setTimeout(() => refreshInfo(fileWidget.value), 50);
                     return r;
+                };
+                const origRemoved = this.onRemoved;
+                this.onRemoved = function () {
+                    songInput.remove();
+                    return origRemoved ? origRemoved.apply(this, arguments) : undefined;
                 };
                 setTimeout(() => refreshInfo(fileWidget.value), 50);
                 return result;

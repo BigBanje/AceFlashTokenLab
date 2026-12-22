@@ -16,7 +16,13 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from ACEFlashTokenLab.token_bundle import (
     codes_sha256,
     companion_latent_path,
+    embed_take_in_flac_bytes,
+    extract_generation_settings,
+    extract_take_from_flac,
+    extract_take_from_flac_bytes,
+    flac_has_embedded_take,
     format_diagnostics,
+    load_any_take,
     load_bundle_json,
     load_companion_latent,
     make_token_bundle,
@@ -112,6 +118,102 @@ class TestTokenBundle(unittest.TestCase):
 
             with self.assertRaises(ValueError):
                 save_companion_latent(torch.randn(1, 64, 100), p)
+
+    def test_flac_embed_extract_and_pyav_playback_parity(self):
+        import io
+        import av
+        import numpy as np
+
+        bundle = self._sample_bundle()
+        bundle["extra"] = {
+            "generation_settings": {
+                "caption": "Acoustic folk",
+                "negative_caption": "soft voice",
+                "lyrics": "[Verse]\nHello world",
+                "duration": 15.0,
+                "bpm": 116,
+                "key": "G major",
+                "time_signature": "4/4",
+                "language": "en",
+                "seed": 777,
+                "style_strength": 1.3,
+                "score_adherence": 1.4,
+                "score_adherence_mode": "Full score",
+            }
+        }
+        lat = torch.randn(1, 128, 250, dtype=torch.float32)
+
+        # Build a real 0.25s stereo 48 kHz FLAC with standard ComfyUI workflow metadata.
+        sr = 48000
+        t = np.linspace(0.0, 0.25, sr // 4, endpoint=False, dtype=np.float32)
+        stereo = np.stack([0.25 * np.sin(2 * np.pi * 440.0 * t), 0.25 * np.sin(2 * np.pi * 660.0 * t)], axis=0)
+        buf = io.BytesIO()
+        c = av.open(buf, mode="w", format="flac")
+        c.metadata["prompt"] = '{"1": {"class_type": "Test"}}'
+        c.metadata["workflow"] = '{"nodes": []}'
+        s = c.add_stream("flac", rate=sr, layout="stereo")
+        fr = av.AudioFrame.from_ndarray(stereo.T.reshape(1, -1).copy(), format="flt", layout="stereo")
+        fr.sample_rate = sr
+        fr.pts = 0
+        for pkt in s.encode(fr):
+            c.mux(pkt)
+        for pkt in s.encode(None):
+            c.mux(pkt)
+        c.close()
+        raw_flac = buf.getvalue()
+
+        # Plain FLAC must report no embedded take and raise a clear ValueError.
+        with self.assertRaisesRegex(ValueError, "Save Song"):
+            extract_take_from_flac_bytes(raw_flac)
+
+        embedded = embed_take_in_flac_bytes(raw_flac, bundle, lat)
+
+        # Re-embedding must replace (not duplicate) the ACET block cleanly.
+        embedded2 = embed_take_in_flac_bytes(embedded, bundle, lat)
+        self.assertEqual(len(embedded2), len(embedded))
+
+        # Fast metadata-only extraction (load_latent=False) & full extraction (load_latent=True).
+        b_meta, has_lat = extract_take_from_flac_bytes(embedded, load_latent=False)
+        self.assertTrue(has_lat)
+        self.assertEqual(b_meta["codes_sha256"], bundle["codes_sha256"])
+        gs = extract_generation_settings(b_meta)
+        self.assertEqual(gs["negative_caption"], "soft voice")
+        self.assertEqual(gs["seed"], 777)
+        self.assertEqual(gs["style_strength"], 1.3)
+        self.assertEqual(gs["score_adherence"], 1.4)
+
+        b_full, lat_out = extract_take_from_flac_bytes(embedded, load_latent=True)
+        self.assertEqual(b_full["audio_codes"], bundle["audio_codes"])
+        self.assertTrue(torch.equal(lat_out, lat))
+
+        # Audio decoded by PyAV must be bit-for-bit identical AND keep ComfyUI prompt/workflow tags!
+        def decode_pcm(data: bytes):
+            cont = av.open(io.BytesIO(data), mode="r")
+            meta = dict(cont.metadata)
+            chunks = [f.to_ndarray() for f in cont.decode(audio=0)]
+            cont.close()
+            return np.concatenate(chunks, axis=-1), meta
+
+        pcm_orig, meta_orig = decode_pcm(raw_flac)
+        pcm_emb, meta_emb = decode_pcm(embedded)
+        self.assertTrue(np.array_equal(pcm_orig, pcm_emb))
+        self.assertEqual(meta_emb.get("prompt"), meta_orig.get("prompt"))
+        self.assertEqual(meta_emb.get("workflow"), meta_orig.get("workflow"))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / "my_favorite_song.flac"
+            p.write_bytes(embedded)
+            self.assertTrue(flac_has_embedded_take(p))
+            info = summarize_bundle_info(p)
+            self.assertTrue(info["has_latent"])
+            self.assertIn("repaint-ready", info["badge"])
+            self.assertEqual(info["generation_settings"]["negative_caption"], "soft voice")
+
+            b_disk, lat_disk = load_any_take(p)
+            self.assertEqual(b_disk["codes_sha256"], bundle["codes_sha256"])
+            self.assertTrue(torch.equal(lat_disk, lat))
+            b_fast, _ = extract_take_from_flac(p, load_latent=False)
+            self.assertEqual(b_fast["codes_sha256"], bundle["codes_sha256"])
 
 
 if __name__ == "__main__":

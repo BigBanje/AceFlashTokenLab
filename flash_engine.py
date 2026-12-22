@@ -66,8 +66,9 @@ def rewrite_plan_caption(plan_block: str, new_caption: str) -> str:
     """
     body = plan_block.removeprefix("<think>").removesuffix("</think>").strip()
     escaped = json.dumps(new_caption.strip(), ensure_ascii=False).replace("<", "\\u003c").replace(">", "\\u003e")
-    if re.search(r"(?m)^caption:.*$", body):
-        body = re.sub(r"(?m)^caption:.*$", lambda _: f"caption: {escaped}", body, count=1)
+    pattern = r"(?m)^caption:.*(?:\r?\n[ \t]+.*)*"
+    if re.search(pattern, body):
+        body = re.sub(pattern, lambda _: f"caption: {escaped}", body, count=1)
     else:
         body = f"caption: {escaped}\n{body}"
     return f"<think>\n{body}\n</think>"
@@ -112,8 +113,9 @@ def apply_metadata_to_plan(
 
     def upsert(field: str, yaml_val: str) -> None:
         nonlocal body
-        if re.search(rf"(?m)^{field}:.*$", body):
-            body = re.sub(rf"(?m)^{field}:.*$", lambda _: f"{field}: {yaml_val}", body, count=1)
+        pattern = rf"(?m)^{field}:.*(?:\r?\n[ \t]+.*)*"
+        if re.search(pattern, body):
+            body = re.sub(pattern, lambda _: f"{field}: {yaml_val}", body, count=1)
         else:
             body = f"{body}\n{field}: {yaml_val}"
 
@@ -739,6 +741,7 @@ def run_guided_generation_pipeline(
     parent_bundle_sha256: Optional[str] = None,
     lm_stop_frames: Optional[int] = None,
     min_frames: int = 0,
+    extra: Optional[dict[str, Any]] = None,
 ) -> tuple[list[list[Any]], list[list[Any]], float, dict[str, Any]]:
     """Full guided LM + DiT conditioning pipeline returning (pos_cond, neg_cond, seconds, token_bundle)."""
     import comfy.model_management as mm
@@ -932,6 +935,7 @@ def run_guided_generation_pipeline(
         peak_vram_mb=peak_vram_mb,
         parent_bundle_sha256=parent_bundle_sha256,
         prefix_frames_kept=len(prefix_codes or []),
+        extra=extra,
     )
     actual_seconds = len(codes) / float(FRAMES_PER_SECOND)
     return pos_cond, neg_cond, actual_seconds, bundle
